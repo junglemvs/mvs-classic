@@ -61,25 +61,37 @@ impl Plain for HoldOwn {
     fn to_value(&self, x: &Wx) -> Value {
         match self {
             HoldOwn::None => Value::Null,
-            HoldOwn::MarcelineBite => Value::Str("marcelineBite".to_owned()),
+            HoldOwn::MarcelineBite { since, x: px, y } => crate::conv::obj(vec![
+                ("marcelineBiteSince", since.to_value(x)), ("x", px.to_value(x)), ("y", y.to_value(x)),
+            ]),
             HoldOwn::JakEat(o) => o.to_value(x),
-            HoldOwn::MarcelineAirGrab { release_at } => crate::conv::obj(vec![("marcelineReleaseAt", release_at.to_value(x))]),
+            HoldOwn::MarcelineAirGrab { release_at, since, x: px, y } => crate::conv::obj(vec![
+                ("marcelineReleaseAt", release_at.to_value(x)), ("since", since.to_value(x)),
+                ("x", px.to_value(x)), ("y", y.to_value(x)),
+            ]),
         }
     }
     fn load_value(&mut self, v: &Value, l: &mut Lx) {
-        if matches!(v, Value::Str(s) if s == "marcelineBite") {
-            *self = HoldOwn::MarcelineBite;
-            return;
-        }
-        if let Value::Obj(o) = v && let Some(value) = o.get("marcelineReleaseAt") {
-            let mut release_at = 0;
-            release_at.load_value(value, l);
-            *self = HoldOwn::MarcelineAirGrab { release_at };
-            return;
+        if let Value::Obj(o) = v {
+            let mut int = |key: &str| {
+                let mut n = 0;
+                if let Some(value) = o.get(key) {
+                    n.load_value(value, l);
+                }
+                n
+            };
+            if o.get("marcelineBiteSince").is_some() {
+                *self = HoldOwn::MarcelineBite { since: int("marcelineBiteSince"), x: int("x"), y: int("y") };
+                return;
+            }
+            if o.get("marcelineReleaseAt").is_some() {
+                *self = HoldOwn::MarcelineAirGrab { release_at: int("marcelineReleaseAt"), since: int("since"), x: int("x"), y: int("y") };
+                return;
+            }
         }
         let mut o = match self {
             HoldOwn::JakEat(o) => *o,
-            HoldOwn::None | HoldOwn::MarcelineAirGrab { .. } | HoldOwn::MarcelineBite => Default::default(),
+            HoldOwn::None | HoldOwn::MarcelineAirGrab { .. } | HoldOwn::MarcelineBite { .. } => Default::default(),
         };
         o.load_value(v, l);
         *self = HoldOwn::JakEat(o);

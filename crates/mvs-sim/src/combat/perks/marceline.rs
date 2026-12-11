@@ -15,7 +15,7 @@ use mvs_data::value::{Props, Value};
 const EMPRESS: Name = crate::name!("Perk_C031_Empress_C");
 const BITE_HOLD: Name = crate::name!("Buff_HeldByEnemy_C");
 const BITE_MONTAGE: &str = "Marceline_VampireBite_Montage";
-const THROW_DELAY: i32 = 17;
+const THROW_DELAY: i32 = crate::combat::holds::SLAM_END;
 const LIFESTEAL_TICKS: i32 = 300;
 const BITE_COOLDOWN: i32 = 480;
 
@@ -24,6 +24,22 @@ fn empress_begin(w: &mut World, _f: FighterId, buff: BuffRef, _instigator: Optio
 }
 
 /// The release's air-side special attaches its first confirmed target during the lunge.
+pub(crate) fn lunge_shot_grab(w: &mut World, pr: crate::actors::ProjectileId, vic: FighterId) {
+    let Some(p) = w.actors.projectiles.get(pr) else { return };
+    let (Some(f), cls) = (p.owner, p.cls) else { return };
+    if p.reflect.is_some() || w.names.str(cls) != "CustomProjectileB_C"
+        || (w.fighter(vic).body.x - w.fighter(f).body.x).abs() > GRAB_REACH
+    {
+        return;
+    }
+    if let Some(attack) = w.names.get("Shaggy_Charge_Montage") {
+        side_special_grab(w, f, vic, attack);
+    }
+}
+
+/// How near the victim has to be for her shot's hit to count as her catching them.
+const GRAB_REACH: Real = 560.0;
+
 pub(crate) fn side_special_grab(w: &mut World, f: FighterId, vic: FighterId, attack: Name) {
     if w.fighter(f).ch != crate::name!("marceline") || crate::fighter::in_hitstun(w, f) {
         return;
@@ -37,11 +53,13 @@ pub(crate) fn side_special_grab(w: &mut World, f: FighterId, vic: FighterId, att
     let bite = empress.zip(w.names.get(BITE_MONTAGE));
     if bite.is_none() && !air { return; }
     if w.fighter(vic).holds.hold.is_some() || !w.fighter(f).holds.hold_victims.is_empty()
-        || crate::combat::buffs::spawn_buff(w, vic, BITE_HOLD, 0.6, None, Some(f), true, Some(f)).is_none()
+        || crate::combat::buffs::spawn_buff(w, vic, BITE_HOLD, 0.8, None, Some(f), true, Some(f)).is_none()
     {
         return;
     }
     let socket = air.then(|| w.names.get("BatVacuumFront")).flatten();
+    #[allow(clippy::cast_possible_truncation, reason = "a place in whole units")]
+    let from = (w.fighter(vic).body.x as i32, crate::fighter::actor_y(w, vic) as i32);
     let target = w.fighter_mut(vic);
     let Some(hold) = target.holds.hold.as_mut().filter(|hold| hold.by == f) else { return; };
     hold.socket = socket;
@@ -51,10 +69,12 @@ pub(crate) fn side_special_grab(w: &mut World, f: FighterId, vic: FighterId, att
     target.body.vy = 0.0;
 
     let Some((buff, montage)) = bite else {
-        hold.own = crate::combat::holds::HoldOwn::MarcelineAirGrab { release_at: now.saturating_add(16) };
+        hold.own = crate::combat::holds::HoldOwn::MarcelineAirGrab {
+            release_at: now.saturating_add(18), since: now, x: from.0, y: from.1,
+        };
         return;
     };
-    hold.own = crate::combat::holds::HoldOwn::MarcelineBite;
+    hold.own = crate::combat::holds::HoldOwn::MarcelineBite { since: now, x: from.0, y: from.1 };
     set_ext(w, buff, PerkExt::Empress {
         victim: Some(vic), throw_at: now.saturating_add(THROW_DELAY), lifesteal_until: -1,
         ready_at: now.saturating_add(BITE_COOLDOWN),
@@ -81,6 +101,9 @@ fn empress_tick(w: &mut World, f: FighterId, buff: BuffRef) -> bool {
         crate::combat::holds::end_hold_buff(w, vic);
         throw_grabbed(w, f, vic, true);
         until = now.saturating_add(LIFESTEAL_TICKS);
+        let id = w.fighter(vic).id;
+        let (x, y) = (w.fighter(vic).body.x, crate::fighter::actor_y(w, vic));
+        w.events.push(Event::MoveFx { fighter: id, kind: MoveFxKind::MarcelineSlam, x, y });
     }
     set_ext(w, buff, PerkExt::Empress { victim: None, throw_at: -1, lifesteal_until: until, ready_at });
     false
@@ -88,8 +111,10 @@ fn empress_tick(w: &mut World, f: FighterId, buff: BuffRef) -> bool {
 
 pub(crate) fn throw_grabbed(w: &mut World, f: FighterId, vic: FighterId, bite: bool) {
     let mut packet = Props::new();
-    let (damage, base, scaling, x, y) = if bite {
-        (4.0, 1350.0, 16.0, 0.22, -0.98)
+    let (damage, base, scaling, x, y) = if bite && crate::fighter::grounded(w, f) {
+        (4.0, 1150.0, 16.0, 0.5, 0.87)
+    } else if bite {
+        (4.0, 1350.0, 16.0, 0.35, -0.94)
     } else {
         (10.0, 1150.0, 20.0, 0.7, 0.3)
     };
@@ -105,6 +130,13 @@ pub(crate) fn throw_grabbed(w: &mut World, f: FighterId, vic: FighterId, bite: b
     w.fighter_mut(f).holds.hold_hits.push(crate::combat::holds::HoldHit { vic, p: packet });
 }
 
+/// Her life steal is running: the view keeps a red aura on her while it is.
+pub fn lifesteal_active(w: &World, f: FighterId) -> bool {
+    let Some(buff) = crate::combat::buffs::buff_of(w, f, EMPRESS) else { return false };
+    matches!(ext(w, buff), Some(PerkExt::Empress { lifesteal_until, .. }) if w.flow.tick < *lifesteal_until)
+        && w.fighter(f).life.dead == 0.0
+}
+
 pub(crate) fn lifesteal(w: &mut World, f: FighterId, damage: Real) {
     let Some(buff) = crate::combat::buffs::buff_of(w, f, EMPRESS) else { return };
     let Some(&PerkExt::Empress { lifesteal_until, .. }) = ext(w, buff) else { return };
@@ -115,9 +147,10 @@ pub(crate) fn lifesteal(w: &mut World, f: FighterId, damage: Real) {
 }
 
 const WIND: crate::names::Name = crate::name!("Perk_C031_WindTunnels_C");
-const CHARGE_TICKS: i32 = 27;
-const ZONE_TICKS: i32 = 240;
+const CHARGE_TICKS: i32 = 66;
+const ZONE_TICKS: i32 = 480;
 const ZONE_RADIUS: Real = 450.0;
+const WIND_COOLDOWN: i32 = 300;
 
 fn bard_begin(w: &mut World, _f: FighterId, buff: BuffRef, _instigator: Option<FighterId>, _duration: Option<Real>) {
     set_ext(w, buff, PerkExt::Bard { center: [0.0; 2], charged_at: -1, ends_at: -1 });
@@ -125,8 +158,7 @@ fn bard_begin(w: &mut World, _f: FighterId, buff: BuffRef, _instigator: Option<F
 
 fn playing_bass(w: &World, f: FighterId) -> bool {
     use crate::fighter::anim::montages::montage_is_active;
-    ["Shaggy_RageBuilder_Montage", "Shaggy_Air_RageBuilder_Montage"]
-        .iter().any(|key| w.names.get(key).is_some_and(|name| montage_is_active(w, f, name)))
+    w.names.get("Shaggy_RageBuilder_Montage").is_some_and(|name| montage_is_active(w, f, name))
 }
 
 const GAUGE: Name = crate::name!("MarcelineBard");
@@ -212,7 +244,12 @@ pub(crate) fn allow_tornado(w: &mut World, f: FighterId) -> bool {
     let now = w.flow.tick;
     let Some(PerkExt::WindCooldown { ready_at }) = ext_mut(w, buff) else { return false };
     if now < *ready_at { return false; }
-    *ready_at = now.saturating_add(300);
+    *ready_at = now.saturating_add(WIND_COOLDOWN);
+    // the meter under her, as other fighters' moves (her data's one ability row)
+    if !w.fighter(f).abilities.abilities.is_empty() {
+        crate::fighter::control::set_ability_cooldown(w, f, 0, WIND_COOLDOWN as Real / 60.0);
+        crate::fighter::control::ability_ui(w, f, 0, true, false);
+    }
     true
 }
 

@@ -373,6 +373,7 @@ pub struct Fx {
     started: bool,
     di_ended: Vec<SystemId>,
     bard_zones: IndexMap<i32, SystemId>,
+    drain_auras: IndexMap<i32, SystemId>,
     /// By the actor's sequence number.
     projectiles: IndexMap<i32, ProjFxState>,
     /// Every character's and shared class's module (taken out while its hooks run).
@@ -469,6 +470,7 @@ impl Fx {
             started: false,
             di_ended: Vec::new(),
             bard_zones: IndexMap::new(),
+            drain_auras: IndexMap::new(),
             projectiles: IndexMap::new(),
             chars: CharFx::all(),
             decals: Vec::new(),
@@ -726,6 +728,7 @@ impl Fx {
             }
             active && self.player.alive(*handle)
         });
+        self.drain_auras(world);
         // (ahead of the events: a new projectile's view placed, its class view's components made)
         self.place_class_items(world, true);
         for e in &world.events {
@@ -766,10 +769,31 @@ impl Fx {
         self.followers.retain(|(h, _)| player.alive(*h));
         self.di_ended.clear();
         self.bard_zones.clear();
+        self.drain_auras.clear();
         self.projectiles.clear();
         self.seconds.clear();
         self.ko_anchors.clear();
         self.each_char(|c, fx| c.reset(fx));
+    }
+
+    /// Marceline's life steal: Shaggy's red aura on her mesh for as long as it runs.
+    fn drain_auras(&mut self, w: &World) {
+        self.drain_auras.retain(|&id, handle| {
+            let active = w.by_id(id).is_some_and(|f| mvs_sim::combat::perks::lifesteal_active(w, f));
+            if !active {
+                self.player.deactivate(*handle);
+            }
+            active
+        });
+        let on: Vec<i32> = self.pawns.keys().copied().filter(|id| {
+            !self.drain_auras.contains_key(id) && w.by_id(*id).is_some_and(|f| mvs_sim::combat::perks::lifesteal_active(w, f))
+        }).collect();
+        for id in on {
+            let f = Follow::Mesh { id, rel: [0.0, 0.0, 0.0], rows: None, scale: Scale::Own };
+            if let Some(h) = self.attach_to_mesh(w, id, "PS_ShaggyRageAura_Loop", "None", f, &[]) {
+                self.drain_auras.insert(id, h);
+            }
+        }
     }
 
     fn start(&mut self, w: &World) {
@@ -2082,6 +2106,10 @@ impl Fx {
                 {
                     self.bard_zones.insert(id, handle);
                 }
+            }
+            MoveFxKind::MarcelineSlam => {
+                let feet = y - f64::from(cap_half(w, fid));
+                self.player.spawn("PS_Shaggy_SlamImpact01", [0.0, -x, feet], [0.0; 3], [1.0; 3], &[]);
             }
             MoveFxKind::MarcelineWindRight
             | MoveFxKind::MarcelineWindLeft

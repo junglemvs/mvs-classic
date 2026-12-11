@@ -316,7 +316,7 @@ impl RelaunchPerk {
             slug: text("Slug")?,
             name: text("DisplayName")?,
             description: match buff {
-                "Perk_C031_Bard_C" => "Hold Neutral Special to strum and charge a music zone. You and allies move 18% faster inside it for 4 seconds.".into(),
+                "Perk_C031_Bard_C" => "Hold Neutral Special to strum and charge a music zone. You and allies move 18% faster inside it for 8 seconds.".into(),
                 "Perk_C031_Empress_C" => "Land the side-special strike to bite and throw the victim downward. Your attacks heal you for 5 seconds after the throw.".into(),
                 "Perk_C031_WindTunnels_C" => "Grounded Side Special fires a larger tornado that reverses direction. It recharges in 5 seconds.".into(),
                 _ => text("Description")?,

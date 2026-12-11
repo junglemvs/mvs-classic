@@ -16,6 +16,8 @@ mod misc;
 pub mod reach;
 
 pub use conds::has_debuff;
+pub use marceline::lifesteal_active;
+pub(crate) use marceline::lunge_shot_grab;
 pub use hooks::{PerkDealer, armor_pack, check_for_blast_box_bounce, projectile_dealer};
 pub(crate) use marceline::{allow_tornado, bard_speed, lifesteal, side_special_grab, throw_grabbed, tornado_construct, tornado_step};
 

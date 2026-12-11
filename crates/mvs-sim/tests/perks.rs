@@ -97,13 +97,13 @@ fn marceline_signature_perks() {
     for _ in 0..15 { bard.step(&idle); }
     assert_eq!(max_walk(&bard, f), base, "tapping does not create the area");
     for _ in 0..115 { bard.step(&idle); }
-    for _ in 0..32 { bard.step(&neutral); }
+    for _ in 0..75 { bard.step(&neutral); }
     assert!(max_walk(&bard, f) > base);
     assert!(max_walk(&bard, ally) > ally_base);
     let x = bard.fighter(f).body.x;
     bard.fighter_mut(enemy).body.x = x + 30.0;
     assert_eq!(max_walk(&bard, enemy), enemy_base);
-    for _ in 0..245 { bard.step(&idle); }
+    for _ in 0..490 { bard.step(&idle); }
     assert_eq!(max_walk(&bard, f), base);
     assert_eq!(max_walk(&bard, ally), ally_base);
 
@@ -171,9 +171,9 @@ fn marceline_signature_perks() {
         caught |= vampire.fighter(enemy).holds.hold.as_ref().is_some_and(|h| h.by == f);
         attached |= vampire.fighter(enemy).holds.hold.as_ref().is_some_and(|h| h.attached);
         thrown |= caught && vampire.fighter(enemy).holds.hold.is_none()
-            && vampire.fighter(enemy).hit.launch.as_ref().is_some_and(|hit| hit.vy < 0.0);
+            && vampire.fighter(enemy).hit.launch.as_ref().is_some_and(|hit| hit.vy > 0.0);
     }
-    assert!(caught && attached && thrown, "side special attaches its victim and releases with downward knockback at y={y}");
+    assert!(caught && attached && thrown, "side special attaches its victim, slams them and bounces them off the floor at y={y}");
     assert!(vampire.fighter(f).stats.damage < 30.0, "the bite throw starts healing");
 
     let mut base_air_grab = false;
