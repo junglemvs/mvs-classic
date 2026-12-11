@@ -53,7 +53,8 @@ pub struct ImportRequest {
     /// state op's `mods_stale` against them.
     #[serde(default)]
     pub mods: Vec<PathBuf>,
-    /// (the port's own) Explicit store folder for the mods op (None: `store_dir(&data_root)`).
+    /// (the port's own) A store given to the launcher (`--store`): the mods op builds its layer there instead of the
+    /// data root's.
     #[serde(default)]
     pub store: Option<PathBuf>,
 }

@@ -837,14 +837,17 @@ fn gather_fighter(w: &mut World, f: FighterId, q: &Filter, s: &mut TraceScratch)
                         continue;
                     }
                     let o = boxes.offsets[i as usize] as usize;
+                    // (a capsule: its two ends, its radius scale after them)
+                    let (e, rk) = if sh.capsule { (3, 6) } else { (0, 3) };
                     let (x, y) = (bx + at(o) * fc, by + at(o + 1));
-                    let r = sh.radius * f64::from(scale) * f64::from(at(o + 3));
+                    let (ex, ey) = (bx + at(o + e) * fc, by + at(o + e + 1));
+                    let r = sh.radius * f64::from(scale) * f64::from(at(o + rk));
                     add_round(
                         &mut s.pool,
                         x,
                         y,
-                        x,
-                        y,
+                        ex,
+                        ey,
                         crate::math::narrow(r),
                         at(o + 2),
                         &info,
@@ -1698,6 +1701,27 @@ pub fn capsule_x_overlap_actors(
 ) -> Vec<ActorRef> {
     let q = query(x, y, x, y, half, 0.0, radius, 0.0);
     run(w, &objects(types, ignore, None, -1), &q, None, |w, h| actors_of(w, h, -1))
+}
+
+/// [`capsule_x_overlap_actors`] for the begin overlaps of a component of the type `responder`, filtered as
+/// [`box_begin_overlaps`]: a body that generates no overlap events begins none (BugsBunny_SafeDrop's DamageCollision).
+#[allow(clippy::too_many_arguments, reason = "the call's parameters")]
+pub fn capsule_x_begin_overlaps(
+    w: &mut World,
+    x: Real,
+    y: Real,
+    half: Real,
+    radius: Real,
+    types: &[Real],
+    ignore: &[Option<ActorRef>],
+    responder: Real,
+) -> Vec<ActorRef> {
+    let responder = crate::math::to_int32(responder);
+    let q = query(x, y, x, y, half, 0.0, radius, 0.0);
+    run(w, &objects(types, ignore, None, responder), &q, None, |w, h| {
+        let on: Vec<TraceHit> = h.iter().filter(|h| overlap_events(w, h)).cloned().collect();
+        actors_of(w, &on, responder)
+    })
 }
 
 /// `capsuleOverlapActors`: CapsuleOverlapActors(WorldContext, CapsulePos, Radius,

@@ -216,7 +216,7 @@ fn row_strip_color(cx: &Cx<'_>, row: &ModRow, use_mods: bool) -> Rgba {
         BAD_COLOR
     } else if !row.gameplay.is_empty() || !row.clashes.is_empty() {
         WARN_COLOR
-    } else if row.character || (row.on && use_mods) {
+    } else if row.on && use_mods {
         palette_entry(cx, ACCENT)
     } else {
         DIM_STRIP
@@ -240,7 +240,6 @@ fn footer_status(view: &ModsView, progress: &str, can_apply: bool) -> (Tone, Str
             }
         }
         Applied::Failed(why) => (Tone::Bad, w::mods_failed(why)),
-        Applied::StoreGiven => (Tone::Warn, custom_text::MODS_NO_BETA.to_owned()),
     }
 }
 
@@ -855,7 +854,7 @@ impl ModsBrowser {
             interactor::set_interactable(
                 cx,
                 Self::button_interactor(cx, b),
-                sel.is_some_and(|(_, r)| !r.character) && !applying,
+                sel.is_some() && !applying,
             );
         }
         if let Some(b) = self.up_button {
@@ -1088,7 +1087,7 @@ impl ModsBrowser {
             return;
         }
         let Some(file) =
-            self.selected.and_then(|i| self.rows.get(i)).filter(|r| !r.data.character).map(|r| r.data.file.clone())
+            self.selected.and_then(|i| self.rows.get(i)).map(|r| r.data.file.clone())
         else {
             return;
         };

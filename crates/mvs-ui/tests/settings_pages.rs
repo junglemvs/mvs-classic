@@ -4,18 +4,19 @@
 
 use std::sync::Arc;
 
-use mvs_settings::Settings;
+use mvs_settings::{Settings, WindowMode};
 use mvs_ui::Bundle;
 use mvs_ui::bindings::Bindings;
 use mvs_ui::element::ElementList;
 use mvs_ui::menu::controller::{Controller, MenuRun};
 use mvs_ui::menu::input::{MenuInput, MenuPad, Pointer};
+use mvs_ui::menu::prefs::{DisplayInfo, WindowInfo};
 use mvs_ui::menu::widgets::controls::buttons::ToggleSwitch;
 use mvs_ui::menu::widgets::controls::input_binding::{InputBinding, InputBindingSet};
 use mvs_ui::menu::widgets::preferences_graphics::PreferencesGraphics;
 use mvs_ui::menu::widgets::preferences_interface::PreferencesInterface;
 use mvs_ui::menu::widgets::section_bar::SectionBar;
-use mvs_ui::menu::{MenuScreen, MenuView, NoSound};
+use mvs_ui::menu::{MenuScreen, MenuSink, MenuView};
 use mvs_ui::slate::{Vis, Widget, WidgetId};
 use mvs_ui::text::{Fonts, GameText};
 
@@ -25,8 +26,29 @@ struct Env {
     fonts: Fonts,
     prefs: Settings,
     bindings: Bindings,
-    sink: NoSound,
+    sink: Sink,
     pointer: Pointer,
+}
+
+/// No sound; with a window mode, one display and the window on it in that mode (the Graphics page's window rows).
+#[derive(Default)]
+struct Sink(Option<WindowMode>);
+
+impl MenuSink for Sink {
+    fn post(&mut self, _event: &str) {}
+    fn has_event(&self, _event: &str) -> bool {
+        true
+    }
+    fn set_rtpc(&mut self, _name: &str, _value: f64, _interp_ms: f64) {}
+    fn set_switch(&mut self, _group: &str, _value: &str) {}
+    fn set_state(&mut self, _group: &str, _value: &str) {}
+    fn displays(&self) -> Vec<DisplayInfo> {
+        let d = DisplayInfo { name: "DISPLAY1".into(), size: [1920, 1080], refresh_hz: 60.0, primary: true };
+        self.0.map(|_| d).into_iter().collect()
+    }
+    fn window(&self) -> WindowInfo {
+        WindowInfo { mode: self.0.unwrap_or(WindowMode::Windowed), size: [1280, 720], display: 0 }
+    }
 }
 
 fn env() -> Option<Env> {
@@ -50,7 +72,7 @@ fn env() -> Option<Env> {
         fonts,
         prefs: Settings::default(),
         bindings: Bindings::default(),
-        sink: NoSound,
+        sink: Sink::default(),
         pointer: Pointer::default(),
     })
 }
@@ -90,6 +112,12 @@ fn the_panel_builds_its_graphics_page_and_writes_the_picks() {
     assert_eq!(s.view.tree().widget(vs).vis, Vis::Collapsed);
     let wm = s.view.tree().find_in(g, "DropdownWindowMode");
     assert_eq!(s.view.tree().widget(wm).vis, Vis::Collapsed);
+    // Constrain Mouse Cursor to Viewport: off, shown only in windowed fullscreen (none here), its switch writes it
+    let lock = s.view.tree().find_in(g, "UI_ToggleLockMouseToViewport");
+    assert_eq!(s.view.tree().widget(lock).vis, Vis::Collapsed);
+    assert!(!s.with_cx(&mut e.run(), |cx| cx.visit::<ToggleSwitch, _>(lock, |t, _| t.is_on)).unwrap());
+    s.with_cx(&mut e.run(), |cx| click_toggle(cx, lock));
+    assert!(e.prefs.input.players[0].lock_mouse_to_viewport);
     // the frame rate row is added under the display row
     assert!(
         s.view.tree().widget(s.view.tree().widget(wm).parent.unwrap()).children.iter().any(|&c| s
@@ -110,30 +138,30 @@ fn the_panel_builds_its_graphics_page_and_writes_the_picks() {
     assert_eq!(e.prefs.graphics.anti_aliasing_quality, 1);
     assert_eq!(e.prefs.graphics.texture_quality, 1);
     assert!(e.prefs.graphics.resolution_quality < 100.0 && e.prefs.graphics.resolution_quality >= 10.0);
-    // (the port's own) Weather Effects: under Show Framerate, shown on, its clicks write the switch off and on again,
-    // and a page built on the switch off shows it off
-    let fps = s.view.tree().find_in(g, "UI_ToggleFramerate");
-    let rows = &s.view.tree().widget(s.view.tree().widget(fps).parent.unwrap()).children;
-    let at = rows.iter().position(|&c| c == fps).unwrap();
-    let weather = rows[at + 1];
-    assert_eq!(s.view.tree().widget(weather).name, "UI_ToggleWeatherEffects");
-    let on = |s: &mut MenuScreen, e: &mut Env| {
-        s.with_cx(&mut e.run(), |cx| cx.visit::<ToggleSwitch, _>(weather, |t, _| t.is_on)).unwrap()
-    };
-    assert!(on(&mut s, &mut e) && e.prefs.weather.effects);
-    s.with_cx(&mut e.run(), |cx| click_toggle(cx, weather));
-    assert!(!on(&mut s, &mut e) && !e.prefs.weather.effects);
-    s.with_cx(&mut e.run(), |cx| click_toggle(cx, weather));
-    assert!(on(&mut s, &mut e) && e.prefs.weather.effects);
-    e.prefs.weather.effects = false;
+}
+
+#[test]
+fn the_mouse_lock_row_shows_in_windowed_fullscreen_only() {
+    let Some(mut e) = env() else { return };
+    e.sink = Sink(Some(WindowMode::WindowedFullscreen));
     let mut s = e.screen();
     let g = s.with_cx(&mut e.run(), |cx| {
         let w = MenuView::create(cx, "UI_PreferencesGraphicsRework");
         MenuView::add_to_viewport(cx, w, 0);
         w
     });
-    let weather = s.view.tree().find_in(g, "UI_ToggleWeatherEffects");
-    assert!(!s.with_cx(&mut e.run(), |cx| cx.visit::<ToggleSwitch, _>(weather, |t, _| t.is_on)).unwrap());
+    let lock = s.view.tree().find_in(g, "UI_ToggleLockMouseToViewport");
+    assert_eq!(s.view.tree().widget(lock).vis, Vis::Visible);
+    // a pick of Windowed hides it, of Windowed Fullscreen shows it again
+    let pick = |s: &mut MenuScreen, e: &mut Env, id: &str| {
+        s.with_cx(&mut e.run(), |cx| {
+            cx.visit::<PreferencesGraphics, _>(g, |p, cx| p.handle(cx, 1, &(0_i32, id.to_string())))
+        })
+    };
+    pick(&mut s, &mut e, "windowed");
+    assert_eq!(s.view.tree().widget(lock).vis, Vis::Collapsed);
+    pick(&mut s, &mut e, "windowedFullscreen");
+    assert_eq!(s.view.tree().widget(lock).vis, Vis::Visible);
 }
 
 #[test]
@@ -263,6 +291,16 @@ fn the_classic_section_shows_the_ports_own_rows_and_they_write_their_settings() 
     s.with_cx(&mut e.run(), |cx| click_toggle(cx, rows[1]));
     let u = &e.prefs.ui;
     assert!(!u.chat_in_match && u.show_in_online_list && !u.invites);
+    // Weather Effects (moved here from the Graphics page): shown on, its clicks write the switch off and on again
+    let weather = s.view.tree().find_in(page, "UI_ToggleWeatherEffects");
+    let on = |s: &mut MenuScreen, e: &mut Env| {
+        s.with_cx(&mut e.run(), |cx| cx.visit::<ToggleSwitch, _>(weather, |t, _| t.is_on)).unwrap()
+    };
+    assert!(on(&mut s, &mut e) && e.prefs.weather.effects);
+    s.with_cx(&mut e.run(), |cx| click_toggle(cx, weather));
+    assert!(!on(&mut s, &mut e) && !e.prefs.weather.effects);
+    s.with_cx(&mut e.run(), |cx| click_toggle(cx, weather));
+    assert!(on(&mut s, &mut e) && e.prefs.weather.effects);
 }
 
 #[test]
@@ -411,12 +449,93 @@ fn a_rebound_key_slot_shows_its_new_key_and_takes_it_from_the_action_that_had_it
     assert_eq!(key(&c, jump), Some(name(&c, "SpaceBar")));
     // Attack's first key slot listens, then Jump's key
     c.listen(attack, 2);
-    c.frames(3, &[MenuInput::Key { key: "SpaceBar", down: true, repeat: false, player: 0 }], None);
-    c.frames(10, &[MenuInput::Key { key: "SpaceBar", down: false, repeat: false, player: 0 }], None);
+    c.frames(3, &[MenuInput::Key { key: "SpaceBar", down: true, repeat: false, player: 0, keyboard: 0 }], None);
+    c.frames(10, &[MenuInput::Key { key: "SpaceBar", down: false, repeat: false, player: 0, keyboard: 0 }], None);
     assert_eq!(c.e.bindings.action_mapping("Attack", 0).collect::<Vec<_>>(), ["SpaceBar", "Gamepad_FaceButton_Left"]);
     assert_eq!(c.e.bindings.action_mapping("Jump", 0).collect::<Vec<_>>(), ["Gamepad_FaceButton_Bottom"]);
     assert_eq!(c.e.prefs.input.bindings.as_ref().expect("the settings' copy")["Attack-P0"].len(), 2);
     // Attack's slot shows the key, Jump's slot is empty
     assert_eq!(key(&c, attack), Some(name(&c, "SpaceBar")));
     assert_eq!(key(&c, jump), None);
+}
+
+/// The centre of the `nth` shown widget whose path holds `has` and ends in `end`, as the last frame drew it.
+fn centre_of(s: &MenuScreen, has: &str, end: &str, nth: usize) -> Option<[f64; 2]> {
+    let tape = s.tape_frame();
+    let w = tape
+        .roots
+        .iter()
+        .flat_map(|r| r.widgets.iter())
+        .filter(|w| w.vis != 1 && w.vis != 2 && w.path.contains(has) && w.path.ends_with(end))
+        .nth(nth)?;
+    let [a, b, c, d, e, f] = w.matrix;
+    let [x, y] = [w.size[0] / 2.0, w.size[1] / 2.0];
+    Some([a * x + c * y + e, b * x + d * y + f])
+}
+
+/// A mouse click on the Interface page's own colour row opens its grid, and a click on another swatch of the grid
+/// picks that colour: the settings keep the swatch's row.
+#[test]
+fn a_colour_swatch_takes_a_click() {
+    let Some(mut e) = env() else { return };
+    let mut s = e.screen();
+    s.view.set_parts(
+        Box::new(mvs_ui::menu::scroll::ScrollBars::new(e.bundle.clone())),
+        Box::new(mvs_ui::menu::rich_text::RichTexts::new(e.bundle.clone())),
+    );
+    let panel = s.with_cx(&mut e.run(), |cx| {
+        let w = MenuView::create(cx, "UI_PreferencesPanelRework");
+        MenuView::add_to_viewport(cx, w, 0);
+        w
+    });
+    let mut t = 0.0;
+    let mut frames = |e: &mut Env, s: &mut MenuScreen, n: usize| {
+        for _ in 0..n {
+            t += 1.0 / 60.0;
+            s.frame(&mut e.run(), &[], t, &mut ElementList::default());
+        }
+    };
+    frames(&mut e, &mut s, 10);
+    s.with_cx(&mut e.run(), |cx| {
+        let bar = cx.view.tree().find_in(panel, "mainMenuSectionBar");
+        cx.visit::<SectionBar, _>(bar, |b, cx| b.button_clicked(cx, "interface", true));
+    });
+    frames(&mut e, &mut s, 30);
+    let click = |e: &mut Env, s: &mut MenuScreen, at: [f64; 2], t: &mut f64| {
+        let [x, y] = at;
+        for input in [
+            vec![MenuInput::MouseMove { x: x - 3.0, y }],
+            vec![MenuInput::MouseMove { x, y }],
+            vec![MenuInput::MouseButton { button: 0, down: true }],
+            vec![MenuInput::MouseButton { button: 0, down: false }],
+        ] {
+            for k in 0..2 {
+                *t += 1.0 / 60.0;
+                s.frame(&mut e.run(), if k == 0 { &input } else { &[] }, *t, &mut ElementList::default());
+            }
+        }
+        for _ in 0..20 {
+            *t += 1.0 / 60.0;
+            s.frame(&mut e.run(), &[], *t, &mut ElementList::default());
+        }
+    };
+    let mut t = 2.0;
+    // the colour rows are below the page's fold: the wheel over the page brings them up
+    for _ in 0..6 {
+        t += 1.0 / 60.0;
+        let input = [MenuInput::MouseMove { x: 833.0, y: 667.0 }, MenuInput::Wheel { notches: -1.0 }];
+        s.frame(&mut e.run(), &input, t, &mut ElementList::default());
+        for _ in 0..10 {
+            t += 1.0 / 60.0;
+            s.frame(&mut e.run(), &[], t, &mut ElementList::default());
+        }
+    }
+    let before = mvs_ui::menu::prefs::color_binding(&e.prefs.ui, 2).to_string();
+    let row = centre_of(&s, "UI_MeColorPicker", "mainInteractor/hitbox", 0).expect("the row shown");
+    click(&mut e, &mut s, row, &mut t);
+    // (the grid opens below the row; its fourth swatch is another colour than the default)
+    let swatch = centre_of(&s, "UI_MeColorPicker", "UI_Interactor/hitbox", 3).expect("the grid's swatches shown");
+    click(&mut e, &mut s, swatch, &mut t);
+    let after = mvs_ui::menu::prefs::color_binding(&e.prefs.ui, 2).to_string();
+    assert_ne!(before, after, "the swatch's click picks its colour");
 }

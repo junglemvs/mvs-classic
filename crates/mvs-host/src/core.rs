@@ -50,6 +50,10 @@ const PROFILE_BURST: f64 = 6.0;
 // taken once per RENAME_MS: a hello with another name sooner is answered welcome with the name the core keeps, which
 // the game reads as the new name refused. The core answers, so the game's own wait (4 s) does not let
 // the new name stand while the lobby keeps the old one.
+/// (the port's own) pm.perkPreview: a pick's changes, at most this many a second past the burst (the game sends one
+/// per change of a slot).
+pub(crate) const PERK_PREVIEW_PER_SEC: f64 = 4.0;
+const PERK_PREVIEW_BURST: f64 = 8.0;
 const CHANGE_PER_SEC: f64 = 4.0;
 const CHANGE_BURST: f64 = 8.0;
 pub(crate) const RENAME_MS: f64 = 2000.0;
@@ -119,6 +123,8 @@ pub(crate) struct Client {
     pub app: String,
     /// the game's compatibility id as its latest join sent it ('' none yet): compared as an opaque string, never read
     pub compat: String,
+    /// (mods) the game's cosmetic pack id from its joins.
+    pub cos: String,
     /// the equipped profile icon as the hello named it: a ProfileIconData asset name, '' none (a lobby row shows it)
     pub icon: String,
     /// said hello with a name that was free
@@ -152,6 +158,8 @@ pub(crate) struct Client {
     pub profile: Bucket,
     pub chat: ChatGate,
     pub change: Bucket,
+    /// its pm.perkPreview budget
+    pub perk_preview: Bucket,
     /// the clock's time of its last new name (-Infinity none)
     pub renamed_at: f64,
     /// the ids it may still toast: the other humans of the last match.record it got, each taken out by its toast
@@ -168,6 +176,8 @@ pub(crate) struct Client {
     pub relay_rtt: Option<f64>,
     /// its hello's Direct connections setting
     pub direct: Option<bool>,
+    /// (the port's own) its hello's `rematch`: its game takes a lobby match's rematch vote
+    pub rematch: bool,
 }
 
 /// A match in play: its peers by fighter slot, its spectators by watcher index. From match.go on each peer's
@@ -189,7 +199,8 @@ pub(crate) struct Match {
     pub gate: Option<TimerId>,
     /// from the go: the end of a match that runs too long (matchTicks)
     pub limit: Option<TimerId>,
-    /// a queue set's record while this is its game: the match's end waits for its result
+    /// a queue set's record while this is its game, or (the port's own) a lobby match's with a rematch vote: the
+    /// match's end waits for its result
     pub pm: Option<PmId>,
     /// its record to be
     pub played: Option<PlayedId>,
@@ -278,7 +289,8 @@ pub(crate) enum PmPhase {
 /// One pre-match record for a found queue match and a custom lobby's start. A lobby enters at phase pick (pm.begin),
 /// the queue at perks (queue.found: its picks were made before the join); both share perks onward. A queue match's
 /// record lives on through its match (phase match), its vote, the wait for its rematch and the rematches of its
-/// best-of-3 set; a lobby's ends at match.start.
+/// best-of-3 set; a lobby's ends at match.start, or (the port's own) when its match.start had `vote` lives on as a
+/// queue's, through each match of the lobby's rematches until a vote is not all yes.
 pub(crate) struct PreMatch {
     /// the pre-match's, and its match's (match.start's `match`); a new one per pm.begin
     pub id: String,
@@ -290,6 +302,10 @@ pub(crate) struct PreMatch {
     pub team_style: u8,
     /// a lobby's: drawn from its enabled maps
     pub map: String,
+    /// (the port's own) a lobby's: the enabled maps its start held to the match's shape, each rematch's drawn from
+    /// them, and those its set played since every one was last played
+    pub maps: Vec<String>,
+    pub maps_played: Vec<String>,
     /// a queue's: each game takes the map of the pick from its pool
     pub map_pick: u32,
     /// (the port's own) a lobby's: its leader's weather pick of `map` (a queue's Default)
@@ -317,8 +333,8 @@ pub(crate) struct PreMatch {
     pub alive: bool,
     /// the result's wait (resultMs) runs
     pub result_due: bool,
-    // the set (queue only)
-    /// the game being played (1..setGames)
+    // the set (a queue's; a lobby's with a vote)
+    /// the game being played (a queue's 1..setGames, a lobby's from 1 on)
     pub game: u32,
     /// by team
     pub wins: Vec<u32>,
@@ -343,6 +359,9 @@ pub(crate) struct Lobby {
     pub match_id: Option<MatchId>,
     /// its start's pre-match (pm.begin to match.start)
     pub pm: Option<PmId>,
+    /// (the port's own) its match's record from match.start to the end of the rematch vote and the wait for the
+    /// rematch (a match.start with `vote`): the lobby takes no change and no start meanwhile
+    pub set: Option<PmId>,
 }
 
 /// One session's rules.
@@ -570,6 +589,7 @@ impl Core {
             name,
             app: String::new(),
             compat: String::new(),
+            cos: String::new(),
             icon: String::new(),
             named: false,
             open: true,
@@ -589,6 +609,7 @@ impl Core {
             profile: Bucket::new(PROFILE_PER_SEC, PROFILE_BURST, now),
             chat: ChatGate::new(1.0, now),
             change: Bucket::new(CHANGE_PER_SEC, CHANGE_BURST, now),
+            perk_preview: Bucket::new(PERK_PREVIEW_PER_SEC, PERK_PREVIEW_BURST, now),
             renamed_at: f64::NEG_INFINITY,
             toastable: IndexSet::new(),
             queued: None,
@@ -596,6 +617,7 @@ impl Core {
             epic: None,
             relay_rtt: None,
             direct: None,
+            rematch: false,
         };
         self.clients.insert(key, c);
         // the first message: this host's protocol and its name; the game closes on another protocol
@@ -792,6 +814,7 @@ impl Core {
         Some(listing_text(&LobbyListing {
             v: LISTING_V,
             name: host.name.clone(),
+            title: (!r.name.is_empty()).then(|| r.name.clone()),
             icon: host.icon.clone(),
             compat: host.compat.clone(),
             app: utf16_slice(&host.app, 32),
@@ -801,7 +824,11 @@ impl Core {
             players: count(players.len()),
             humans: count(players.iter().filter(|p| !p.is_bot).count()),
             slots: count(players.len() + r.get_available_player_slot_count()),
-            state: if l.match_id.is_some() || l.pm.is_some() { ListingState::Match } else { ListingState::Lobby },
+            state: if l.match_id.is_some() || l.pm.is_some() || l.set.is_some() {
+                ListingState::Match
+            } else {
+                ListingState::Lobby
+            },
             time: r.match_duration,
             ringouts: r.num_ringouts_for_win,
             hazards: r.allow_hazards,
@@ -984,6 +1011,9 @@ impl Core {
 
     /// A message handler, by the message's `t`.
     fn handle(&mut self, k: ConnKey, t: &str, m: &Map<String, Value>, data: &str) {
+        if let Some(cos) = m.get("cos").and_then(Value::as_str) {
+            cos.clone_into(&mut self.cm(k).cos);
+        }
         match t {
             "hello" => {
                 self.on_hello(k, m);
@@ -1004,6 +1034,7 @@ impl Core {
             "lobby.setAllowHazards" => self.on_lobby_set_hazards(k, m),
             "lobby.setMaps" => self.on_lobby_set_maps(k, m),
             "lobby.setOption" => self.on_lobby_set_option(k, m),
+            "lobby.setName" => self.on_lobby_set_name(k, m),
             "lobby.addBot" => self.on_lobby_add_bot(k, m),
             "lobby.updateSettingsForBot" => self.on_lobby_update_bot(k, m),
             "lobby.kickPlayer" => self.on_lobby_kick(k, m),
@@ -1019,6 +1050,7 @@ impl Core {
             "pm.preview" => self.on_pm_preview(k, m),
             "pm.lock" => self.on_pm_lock(k, m),
             "pm.perks" => self.on_pm_perks(k, m),
+            "pm.perkPreview" => self.on_pm_perk_preview(k, m),
             "pm.leave" => self.on_pm_leave(k),
             "match.result" => self.on_match_result(k, m),
             "match.vote" => self.on_match_vote(k, m),
@@ -1036,7 +1068,7 @@ impl Core {
 }
 
 /// The message types the core answers (the handlers).
-const HANDLERS: [&str; 40] = [
+const HANDLERS: [&str; 42] = [
     "hello",
     "ping",
     "profile.icon",
@@ -1051,6 +1083,7 @@ const HANDLERS: [&str; 40] = [
     "lobby.setAllowHazards",
     "lobby.setMaps",
     "lobby.setOption",
+    "lobby.setName",
     "lobby.addBot",
     "lobby.updateSettingsForBot",
     "lobby.kickPlayer",
@@ -1066,6 +1099,7 @@ const HANDLERS: [&str; 40] = [
     "pm.preview",
     "pm.lock",
     "pm.perks",
+    "pm.perkPreview",
     "pm.leave",
     "match.result",
     "match.vote",

@@ -7,7 +7,9 @@
 //! - [`reparent_material`]: UE5 `UeMaterialInstance` re-parented onto an Open Beta donor `MVMT` material with live
 //!   preshader re-evaluation.
 
+mod announcer;
 mod audio;
+pub use announcer::export_announcers;
 pub mod bake_boxes;
 pub mod char_mod;
 pub mod encode_anim;

@@ -106,7 +106,7 @@ builds the rule itself, as it builds a queue match's tables).
   second the gust's way on the ground and 650 off it, so a launch carries further downwind; each gust's way is
   drawn, the same on every machine; a gust that would outlast the window does not come; streaks and dust drawn by
   the look approved in `tools/looks/wind`, a haunting howl heard with each) and Black Hole (key `Chaos_Magnet`: a
-  hole opens over 1 second 520 units over the main floor's middle and pulls every live player not in a hit toward
+  hole opens over 1 second 520 units over the whole main floor's middle (all its pieces where it is split) and pulls every live player not in a hit toward
   it, 150 units a second at 3200 units and up to 800 near it, along the ground while on it; a fighter whose middle
   reaches its 150 unit core takes 12 damage and is thrown out the way it came, lifted; ticked in the Mutators row it
   is open 20 seconds of every 30; drawn by the look approved in `tools/looks/black-hole`, with a burst, a hum and a
@@ -176,10 +176,11 @@ The ring-out that wins the match is shown again in slow motion from a closer cam
 - The match keeps a copy of its World and bots once a second (the last six), and its inputs in the replay
   recorder. At the end the last kept state before the ring-out is run again headless on those inputs; the World
   it reaches at the winning tick has to hash the same as the match's, or there is no KO cam (logged only).
-- The re-run plays 1.5 s at full speed, then a quarter speed from 0.4 s before the ring-out to 1.2 s after it,
+- The re-run plays 3.5 s at full speed, then a quarter speed from 0.4 s before the ring-out to 1.2 s after it,
   then fades to the results. Any key, mouse button or newly pressed pad button skips it.
 - The camera starts on the hitter and the victim, closes on the victim, holds at the blast point, then pulls back
-  to the hitter. It stays inside the game camera's own frame, with a small turn toward the flight.
+  to the hitter. It stays inside the game camera's own frame, with a small turn toward the flight; up to the burst
+  it goes past that frame where the game camera lags a fighter launched hard, so the victim stays in view.
 - The re-run has no HUD (a KO CAM tag and a skip hint instead) and no sound; the music goes on.
 - Only a match won by a ring-out shows one: not a time up, a leave or a forfeit; not a replay played back, not
   Local Play.

@@ -26,8 +26,8 @@ use crate::bundle::{Rgba, RosterEntry, SkinInfo};
 use crate::menu::controller::{Controller, Cx, Event, Handler};
 use crate::menu::custom_text;
 use crate::menu::local_play_match::{
-    Device, InputSource, begin_local_play_match, listen_pads, local_player_devices, set_local_player_devices,
-    take_pad_events, team_style_alias, toggle_multi_input,
+    Device, InputSource, begin_local_play_match, keyboard_number, listen_pads, local_player_devices,
+    set_local_player_devices, take_pad_events, team_style_alias, toggle_multi_input,
 };
 use crate::menu::manager::{DialogParams, Manager, Modal, TransitionParams};
 use crate::menu::pictures::{roster_pictures, skin_pictures};
@@ -842,13 +842,25 @@ impl MatchSetupPlayer {
     }
 
     /// Get Header Text: "{username}: Team {team}" for styles 0-2 (Get Username: Use Usernames is false, so
-    /// GetLocalPlayUsername's PlayerNumberShort "P{player}")
+    /// GetLocalPlayUsername's PlayerNumberShort "P{player}"). (the port's own) Then the player's keyboard while
+    /// players play on more than one (`keyboard_number`).
     fn header_text(&self, cx: &Cx<'_>) -> String {
-        if style_of(cx) <= 2 {
-            format!("P{}: Team {}", Self::player_index(cx) + 1, self.team_index + 1)
-        } else {
-            String::new()
+        if style_of(cx) > 2 {
+            return String::new();
         }
+        let p = Self::player_index(cx);
+        let head = format!("P{}: Team {}", p + 1, self.team_index + 1);
+        match usize::try_from(p).ok().and_then(keyboard_number) {
+            Some(n) => format!("{head}   {}", custom_text::keyboard(n)),
+            None => head,
+        }
+    }
+
+    /// (the port's own) The header's text again: a keyboard took or left a player (`LocalPlay::timers`).
+    pub fn refresh_header(&mut self, cx: &mut Cx<'_>) {
+        let text = self.header_text(cx);
+        let hl = find(cx, "headerLabel");
+        wd(cx, hl).text = text;
     }
 
     /// Update Appearance @11108
@@ -1225,6 +1237,8 @@ pub struct LocalPlay {
     begin_pending: bool,
     /// (the port's own big matches) The bot seats past the pads' four.
     bots: Option<BotSeats>,
+    /// (the port's own) The keyboard each slot's header shows (`keyboard_number`), as last written.
+    keyboards: [Option<usize>; 4],
 }
 
 impl LocalPlay {
@@ -1240,6 +1254,7 @@ impl LocalPlay {
             maps: None,
             begin_pending: false,
             bots: None,
+            keyboards: [None; 4],
         })
     }
 
@@ -1642,18 +1657,24 @@ impl LocalPlay {
     /// port's, as everywhere) the soft maps are Get Offline Soft Maps(LocalPlay true) @275; Init(SoftMaps,
     /// MapSlugsToData(Maps, Get-LocalPlay-Maps), {2,4,4,0}[style], true, true) @724: the saved maps selected, the
     /// player count label, multi select, no dismiss at Accept (LabMapSelector.init); then MultiSelectedEvent ->
-    /// OnMapsSelected @865, CanceledEvent -> OnMapSelectionCanceled @929.
+    /// OnMapsSelected @865, CanceledEvent -> OnMapSelectionCanceled @929. The maps outside the style's rotation are
+    /// closed and a saved pick of them not ticked (IsMapAvailable?, `Bundle::map_fits`), as on the connected path.
+    /// Deviation: forced offline the build makes every map available, and a Free For All on a 1 vs 1 map loses
+    /// players 3 and 4 off its edges.
     /// Deviation: the port's stage select screen stands in for UI_LAB_MapSelector, the picked stage drawn behind it;
     /// its Start button is the build's Accept and its Back the build's cancel.
     fn show_map_selector(&mut self, cx: &mut Cx<'_>) {
         let style = usize::from(style_of(cx)).min(3);
         let soft: Vec<String> = cx.view.offline_maps_local().to_vec();
+        let fits = crate::menu::local_play_match::match_team_style(style_of(cx));
+        let closed = soft.iter().filter(|n| !cx.view.bundle.map_fits(n, fits)).cloned().collect();
         // MapSlugsToData: the soft maps whose slug was saved
         let saved = cx.prefs.local_play.maps.clone();
         let selected: Vec<String> =
             soft.iter().filter(|n| cx.view.map(n).is_some_and(|m| saved.contains(&m.data.slug))).cloned().collect();
         let spec = StageSpec {
             maps: soft,
+            closed,
             picked: selected,
             multi: true,
             accept: Some(custom_text::START_WORD),
@@ -1661,7 +1682,6 @@ impl LocalPlay {
             rules: [custom_text::RULES_1V1, custom_text::RULES_2V2, custom_text::RULES_FFA, ""][style].to_string(),
             backdrop: true,
             weather: true,
-            ..StageSpec::default()
         };
         let (h1, h2) = (handler(cx, L_MAPS), handler(cx, L_MAP_CANCELED));
         let Some(w) = stage_select::open(cx, spec) else { return };
@@ -2077,6 +2097,19 @@ impl LocalPlay {
         Manager::dismiss_modal(cx, &id);
     }
 
+    /// (the port's own) A keyboard took a player (`seat_keyboard`) or the players' devices moved: each slot's header
+    /// shows its keyboard again.
+    fn hear_keyboards(&mut self, cx: &mut Cx<'_>) {
+        let now = [0, 1, 2, 3].map(keyboard_number);
+        if now == self.keyboards {
+            return;
+        }
+        self.keyboards = now;
+        for i in 0..4 {
+            Self::slot_do(cx, i, |p, cx| p.refresh_header(cx));
+        }
+    }
+
     /// Controller connection changes the program queued (`pad_connection_changed`), heard in order, each before the
     /// table moves.
     fn hear_pads(&mut self, cx: &mut Cx<'_>) {
@@ -2165,6 +2198,7 @@ impl Controller for LocalPlay {
             self.apply_toggle(cx, t);
         }
         self.hear_pads(cx);
+        self.hear_keyboards(cx);
     }
 
     fn handle(&mut self, cx: &mut Cx<'_>, id: u32, arg: &dyn Any) {

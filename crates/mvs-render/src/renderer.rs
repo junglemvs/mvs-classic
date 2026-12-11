@@ -167,7 +167,7 @@ pub(crate) enum ViewOf {
 type OwnMesh = (LodBuffers, u32, u32, bool);
 
 /// Marks a frame's GPU timer takes.
-const TIMER_MARKS: u32 = 16;
+const TIMER_MARKS: u32 = 32;
 
 /// The Graphics screen's scalability settings (mvs_settings::GraphicsSettings' three).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -261,6 +261,10 @@ pub struct Renderer {
     pub winter_at: Option<crate::winter::WinterAt>,
     /// (the port's own) A custom stage's own shapes, lights and snow (its layout's), set with the stage.
     pub(crate) stage_look: crate::stage_look::StageLook,
+    /// (the port's own) The Christmas decorations of a beta stage (`decor.rs`), set with the stage.
+    pub(crate) decor: crate::decor::Decor,
+    /// The main menu's Festiversus picture's look.
+    holiday: crate::menuscene::holiday::Holiday,
     /// (the port's own) The weathers' looks (`load_weather`) and the weather this frame (None: not drawn).
     weather: crate::weather::Weather,
     pub weather_at: Option<crate::weather::WeatherAt>,
@@ -514,6 +518,8 @@ impl Renderer {
             hole_at: None,
             flood: crate::flood::Flood::default(),
             stage_look: crate::stage_look::StageLook::default(),
+            decor: crate::decor::Decor::default(),
+            holiday: crate::menuscene::holiday::Holiday::default(),
             flood_at: None,
             winter: crate::winter::Winter::default(),
             winter_at: None,
@@ -1010,6 +1016,7 @@ impl Renderer {
                 sort_key: 0.0,
                 after_meshes: false,
                 instances: instance_count,
+                layer: Default::default(),
             };
             if custom_depth {
                 self.list.custom_depth.push(item.clone());
@@ -1054,6 +1061,43 @@ impl Renderer {
 
     /// The frame's component meshes' draw items (after the fighters'): a slot taken by a new mesh makes its material
     /// instance anew; an own geometry goes to the slot's dynamic buffers (made again when it outgrows them).
+    /// The static `i` of the stage's statics, as its scenery left it.
+    fn add_static(&mut self, i: usize, s: &StaticMesh) -> Result<()> {
+        // (a hidden one: none of its sections shown)
+        if !s.pose.shown.is_empty() && !s.pose.shown.contains(&true) {
+            return Ok(());
+        }
+        let instances = s.instances.as_ref();
+        let owner = Owner::Static(i as u32);
+        let from = self.list.translucent.len();
+        self.add_pose(owner, &s.pose, s.lightmap.as_ref(), s.channels, s.receives_decals, instances)?;
+        // Its translucent sections take its TranslucencySortPriority (above 0 they draw after the particles, as the
+        // blast border's frame; no scenery instance of the build has one).
+        for it in &mut self.list.translucent[from..] {
+            it.sort_key = s.sort;
+        }
+        Ok(())
+    }
+
+    /// (the port's own) The decorations' presents, after the fighters' items, drawn only where no fighter is
+    /// (draw::Layer::UnderFighters): a fighter standing behind a pile still shows in front of it.
+    fn add_statics_under_fighters(&mut self) -> Result<()> {
+        let statics = std::mem::take(&mut self.statics);
+        let range = self.decor.statics.clone();
+        let r = (|| {
+            for i in range.clone().filter(|&i| i < statics.len()) {
+                let first = self.list.opaque.len();
+                self.add_static(i, &statics[i])?;
+                for it in &mut self.list.opaque[first..] {
+                    it.layer = crate::draw::Layer::UnderFighters;
+                }
+            }
+            Ok::<(), Error>(())
+        })();
+        self.statics = statics;
+        r
+    }
+
     fn add_components(&mut self) -> Result<()> {
         let components = std::mem::take(&mut self.components);
         let mut p = std::mem::take(&mut self.component_pose);
@@ -1219,21 +1263,11 @@ impl Renderer {
         if let Some(s) = &self.scenery {
             s.apply(&mut statics);
         }
+        // (the decorations' presents after the fighters: add_statics_under_fighters)
+        let presents = self.decor.statics.clone();
         let r = (|| {
-            for (i, s) in statics.iter().enumerate() {
-                // (a hidden one: none of its sections shown)
-                if !s.pose.shown.is_empty() && !s.pose.shown.contains(&true) {
-                    continue;
-                }
-                let instances = s.instances.as_ref();
-                let owner = Owner::Static(i as u32);
-                let from = self.list.translucent.len();
-                self.add_pose(owner, &s.pose, s.lightmap.as_ref(), s.channels, s.receives_decals, instances)?;
-                // Its translucent sections take its TranslucencySortPriority (above 0 they draw after the
-                // particles, as the blast border's frame; no scenery instance of the build has one).
-                for it in &mut self.list.translucent[from..] {
-                    it.sort_key = s.sort;
-                }
+            for (i, s) in statics.iter().enumerate().filter(|(i, _)| !presents.contains(i)) {
+                self.add_static(i, s)?;
             }
             Ok::<(), Error>(())
         })();
@@ -1259,6 +1293,7 @@ impl Renderer {
         }
         self.add_fighters(f)?;
         self.add_components()?;
+        self.add_statics_under_fighters()?;
         let poses = std::mem::take(&mut self.custom_depth_only);
         let r = (|| {
             for (i, p) in poses.iter().enumerate() {
@@ -1408,6 +1443,12 @@ impl Renderer {
             self.lighting.draw(&mut fr, Some(&self.shadows))?;
             self.timer.mark(gpu, "lighting");
         }
+        // (the port's own: the Christmas decorations lit by the scene, under the fog so the stage's haze takes them
+        // as it takes what stands beside them, and under the weather and the translucent effects)
+        if !menu {
+            self.decor.draw(&fr, (f.time.real, f.time.game), false, self.scenery.as_ref().map(|s| &s.state))?;
+            self.timer.mark(gpu, "decorations");
+        }
         if passes.fog {
             self.post.fog(&mut fr, &self.view)?;
             self.timer.mark(gpu, "fog");
@@ -1415,6 +1456,11 @@ impl Renderer {
         // (the port's own: a custom stage's snow on its tops, under the translucent effects)
         if !menu {
             self.stage_look.draw_snow(&fr, f.time.real)?;
+        }
+        // (the port's own: the main menu's Festiversus picture, under the slants and the preview's effects)
+        if menu {
+            self.holiday.draw(&fr, self.menu.holiday_plane(), f.time.real)?;
+            self.timer.mark(gpu, "holiday");
         }
         let stencil = if passes.custom_depth && self.custom_depth_alone {
             Some(self.post.stencil_srv(gpu, &self.targets)?)
@@ -1462,8 +1508,12 @@ impl Renderer {
             self.particles.distortion(&mut fr)?;
             self.timer.mark(gpu, "particles");
         }
-        if passes.translucency {
+        // (skipped when nothing drew into the separate translucency or modulate target: it would add nothing)
+        let separate = self.translucency.drew_separate || (passes.particles && self.particles.drew_separate);
+        if passes.translucency && separate {
             self.translucency.composite(&mut fr)?;
+        }
+        if passes.translucency {
             self.timer.mark(gpu, "translucency composite");
         }
         if !menu && let Some(look) = &mut self.look {
@@ -1479,6 +1529,9 @@ impl Renderer {
             self.timer.mark(gpu, "weather");
         }
         if !menu {
+            // (the decorations' bulbs, over the weather so they shine at night)
+            self.decor.draw(&fr, (f.time.real, f.time.game), true, self.scenery.as_ref().map(|s| &s.state))?;
+            self.timer.mark(gpu, "decoration bulbs");
             self.stage_look.draw(&fr, f.time.real)?;
         }
         if let (Some(at), Some(lava)) = (lava_at, &mut self.lava) {
@@ -1508,8 +1561,8 @@ impl Renderer {
         self.timer.mark(gpu, "looks");
         if passes.post {
             let view = if menu { self.menu.post_view() } else { crate::post::PostView::STAGE };
-            self.post.draw(&mut fr, out, &view)?;
-            self.timer.mark(gpu, "post");
+            self.post.draw(&mut fr, out, &view, &mut self.timer)?;
+            self.timer.mark(gpu, "post aa");
         }
         self.timer.end_frame(gpu);
         self.frame = self.frame.wrapping_add(1);
@@ -1550,6 +1603,30 @@ impl Renderer {
     /// screen's); a pair of a time and a fall loads each of its two.
     pub fn load_weather(&mut self, kind: crate::weather::WeatherKind, stage_key: &str) -> Result<()> {
         self.weather.load(&self.gpu, &self.assets, kind, stage_key)
+    }
+
+    /// (the port's own) The player's switch of the Christmas decorations (`decor.rs`): off, a stage draws none.
+    pub fn set_decorations(&mut self, on: bool) {
+        if self.decor.off != on {
+            return;
+        }
+        self.decor.off = !on;
+        self.show_presents();
+    }
+
+    /// The decorations' presents and tree shown or hidden by the switch, the tree's lights lit or dark.
+    pub(crate) fn show_presents(&mut self) {
+        let on = !self.decor.off;
+        if let Some(s) = self.statics.get_mut(self.decor.statics.clone()) {
+            for m in s {
+                m.pose.shown.fill(on);
+            }
+        }
+        if let Some(l) = self.lights.radial.get_mut(self.decor.lights.clone()) {
+            for (l, c) in l.iter_mut().zip(&self.decor.light_colors) {
+                l.color = if on { *c } else { [0.0; 3] };
+            }
+        }
     }
 
     /// Rave's tier (the weather's rig: High everything, Low for weaker GPUs).

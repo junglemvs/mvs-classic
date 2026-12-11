@@ -11,6 +11,7 @@ use crate::actors::{
 };
 use crate::combat::ChargeVals;
 use crate::combat::elem;
+use crate::combat::melee_actors::{SpawnMoment, melee_mesh_begins};
 use crate::events::{Event, Fid, SoundKey};
 use crate::fighter::common::{actor_def, actor_is_a, actor_sound_from, warn_text};
 use crate::fighter::match_side::{ActivateMode, ActivateRequest, DespawnRequest, Foreign, SpawnRequest};
@@ -74,8 +75,8 @@ fn keep_gone_actors(w: &mut World) {
 
 /// `Actors::gone_items`, ahead of the removal of the dead items: the entries a Finn aimer or a set (a projectile's or
 /// an item's `hitActors`, an ice pellet's `touching`, a Bugs tunnel's `projInside`, a Superman laser's `once` / `over`,
-/// a fighter's reach list) still names stay, and each dead item one names joins them (the kept so the per-tick trace's
-/// record writes it whole).
+/// a fighter's reach list or RecentHitActor) still names stay, and each dead item one names joins them (the kept so
+/// the per-tick trace's record writes it whole).
 fn keep_gone_items(w: &mut World) {
     let named = |w: &World, id: ItemId| {
         let r = ActorRef::Item(id);
@@ -94,6 +95,8 @@ fn keep_gone_items(w: &mut World) {
             // a fighter's Comp_ItemManager list (ReachableItems): a destroy with BlockPickUp set leaves the item there
             || w.actors.reach.iter().any(|x| x.items.contains(&r))
             || w.fighters.iter().any(|(_, f)| f.items.item_reach.as_ref().is_some_and(|x| x.items.contains(&r)))
+            // a fighter's RecentHitActor: an item spawned and hit in one step is never live at a frame's end
+            || w.fighters.iter().any(|(_, f)| f.decay.recent_hit_actor == Some(r))
     };
     let mut gone = std::mem::take(&mut w.actors.gone_items);
     gone.retain(|(id, _)| named(w, *id));
@@ -237,17 +240,33 @@ fn frame_platforms(w: &mut World, out: &mut Vec<PlatformRef>) {
 /// of its spawns), the spawn requests, the activate requests, the despawn requests, `applyNearbyBuffs`,
 /// `applyAllyBuffs`, `dealHoldHits`, `consumeRequests` (a hold's DestroyAttachedConsumableActors), `aimerTick`.
 /// Spawned actors tick in TG_NewlySpawned, so a projectile moves in the frame it was spawned.
+/// The spawns, activates and despawns are taken as the notifies' of f's mesh tick (`SpawnMoment`); the mesh's overlap
+/// update on the new projectiles comes behind them.
+/// Unverified: a request made outside the mesh's notifies (a buff's, a hit's, a pawn tick's) takes the same moment,
+/// and so does a BranchingPoint notify's under root motion, which fires in the CMC tick (no mesh has ticked yet).
+/// Deviation: the spawns of `item_uses` and of the tail (nearby buffs, hold hits, consumes) meet every fighter's
+/// boxes as they stand, and a request pushed in `melee_mesh_begins` waits for the next step.
 pub fn serve_requests(w: &mut World, f: FighterId) {
     crate::world::items::item_uses(w, Some(f));
     // (a request a spawn's BeginPlay adds joins the list, as a `for of` over it does)
     let mut i = 0;
     while let Some(r) = w.fighter(f).requests.spawn_requests.get(i).cloned() {
         i += 1;
+        // (an aimer's shot comes from its activation, a literal request from no notify)
+        let n = Some(r.n).filter(|n| r.aim.is_none() && n.montage != Name::NONE);
+        w.scratch.spawn_moment = Some(SpawnMoment { f, moved: false, n });
+        let sample = w.scratch.spawn_samples.iter().find(|s| s.0 == f && s.1 == i - 1).map(|s| (f, s.2));
+        w.scratch.serving_sample = sample;
         serve_spawn(w, f, &r);
+        w.scratch.serving_sample = None;
     }
     w.fighter_mut(f).requests.spawn_requests.clear();
+    w.scratch.spawn_samples.retain(|s| s.0 != f);
+    w.scratch.spawn_moment = Some(SpawnMoment { f, moved: false, n: None });
     serve_activates(w, f);
     serve_despawns(w, f);
+    w.scratch.spawn_moment = None;
+    melee_mesh_begins(w, f);
     if !w.fighter(f).requests.nearby_buff_requests.is_empty() {
         apply_nearby_buffs(w, f);
     }
@@ -259,6 +278,54 @@ pub fn serve_requests(w: &mut World, f: FighterId) {
     }
     crate::combat::holds::consume_requests(w);
     crate::fighter::match_side::aimer_tick(w, f);
+}
+
+/// What a spawned actor's BeginPlay keeps of its owner where it binds the owner's KnockedBack (DamageManager),
+/// HitStunStart / HitStunEnded (HitstunHandler) and the main mesh's OnMontageEnded: the port reads those broadcasts
+/// as counts and states the actor's step compares with these.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnerAt {
+    pub knocked_back_count: i32,
+    pub buff_stunned: bool,
+    pub buff_stun_age: Real,
+    pub hitstun_end_time: Real,
+    /// Tom and Jerry's count of the main mesh's OnMontageEnded (`TomAndJerryFishingState::montage_ends`; 0 for
+    /// another fighter).
+    pub fishing_montage_ends: i32,
+}
+
+impl OwnerAt {
+    /// The fighter `f` as it stands.
+    pub fn of(w: &World, f: FighterId) -> Self {
+        let fi = w.fighter(f);
+        OwnerAt {
+            knocked_back_count: fi.attackers.knocked_back_count,
+            buff_stunned: fi.buffs.buff_stunned,
+            buff_stun_age: fi.buffs.buff_stun_age,
+            hitstun_end_time: fi.hit.hitstun_end_time,
+            fishing_montage_ends: crate::chars::tom_and_jerry::state::tj_of(w, f).map_or(0, |s| s.fishing.montage_ends),
+        }
+    }
+}
+
+/// `spawnRequests.push`: a Comp_Spawner spawn of fighter `f`, served behind every fighter's tick
+/// (`serve_requests`), with the fighter as it stands now. In the build the spawn and the actor's BeginPlay run at
+/// the call (a notify's inside the owner's mesh tick, engine facts "Comp_Spawner's spawn against the fighters'
+/// meshes"), ahead of what the later fighters' ticks do to the owner in the frame (a hit, its montage stop).
+pub fn request_spawn(w: &mut World, f: FighterId, r: SpawnRequest) {
+    let at = OwnerAt::of(w, f);
+    let i = w.fighter(f).requests.spawn_requests.len();
+    w.scratch.spawn_samples.push((f, i, at));
+    w.fighter_mut(f).requests.spawn_requests.push(r);
+}
+
+/// The owner `f` as a spawned actor's BeginPlay reads it to bind its KnockedBack, hitstun and montage end: as the
+/// request being served found it ([`request_spawn`]), else as it stands (a spawn made where it is called).
+pub fn owner_at_spawn(w: &World, f: FighterId) -> OwnerAt {
+    match w.scratch.serving_sample {
+        Some((g, at)) if g == f => at,
+        _ => OwnerAt::of(w, f),
+    }
 }
 
 /// The registry entry of a spawned actor class.
@@ -331,6 +398,7 @@ fn plain_projectile(e: &ActorEntry) -> bool {
     // Unverified: the `reflect` part's hooks are taken as unset (ReflectHooks is not compared).
     empty
         && !e.foreign_owner
+        && !e.foreign_attach
         && !e.ownerless
         && !e.keep_at_lab_reset
         && !e.spawned_meet_bodies
@@ -396,11 +464,14 @@ fn serve_spawn(w: &mut World, f: FighterId, r: &SpawnRequest) {
     // @620) for any class. The port's own: a class's code is written against its own pawn as the owner, so it
     // spawns only where that code was read against another one: the entry's `foreign_owner` mark, or a
     // ParentProjectilePhysics child with no graph of its own (an empty projectile entry). Every other class and an
-    // attached actor (the attach is to the owner's own mesh: not read for the second one) are refused, by name.
-    // `r.copy` is the other thing: the socket was read on the second mesh (Comp_Spawner @651-720).
+    // attached actor are refused, by name, but for an attached class whose entry is marked `foreign_attach` (its
+    // place read nowhere, or read where the port places a copy's attached spawn: on the second mesh,
+    // `Projectile.on_copy`). `r.copy` is the other thing: the socket was read on the second mesh (Comp_Spawner
+    // @651-720).
     if ap.is_some() && r.foreign != Foreign::None {
         let plain = ent.is_some_and(plain_projectile);
-        if !(ent.is_some_and(|e| e.foreign_owner) || plain) || truthy(&np, "AttachToActor") {
+        let attach_refused = truthy(&np, "AttachToActor") && !ent.is_some_and(|e| e.foreign_attach);
+        if !(ent.is_some_and(|e| e.foreign_owner) || plain) || attach_refused {
             let what =
                 if r.foreign == Foreign::Burp { "burp of an eaten actor" } else { "spawn from a disguise montage" };
             let msg = format!("{what} refused ({})", w.names.str(r.cls));
@@ -549,6 +620,7 @@ fn serve_spawn(w: &mut World, f: FighterId, r: &SpawnRequest) {
     // The class's own constructor options (ProjectileHooks::make_opts, a subclass's `make`), else the base ones.
     let mut opts = hooks.and_then(|h| h.make_opts).map_or_else(MakeOpts::default, |mo| mo(w, f, r));
     opts.by_fighter = r.copy.is_some();
+    opts.on_copy = r.copy.is_some();
     let mut p = make_projectile(w, r.cls, class, Some(f), r.attack_id, &np, r.copy.flatten(), opts);
     if let Some(i) = r.instigator
         && i != f
@@ -580,7 +652,7 @@ fn serve_spawn(w: &mut World, f: FighterId, r: &SpawnRequest) {
     if end_doomed(w, pr, doomed) {
         return;
     }
-    spawn_begins(w, pr);
+    comp_spawn_begins(w, pr);
     if pm_ref(w, pr).dead {
         return;
     }
@@ -608,6 +680,8 @@ pub(crate) fn new_world_actor(
         charge: None,
         elem: None,
         lifetime_pause: None,
+        destroy_fx_blocked: None,
+        destroy_spawn_blocked: None,
         size_scale: None,
         plat: None,
         dodge: None,
@@ -2047,7 +2121,7 @@ pub fn add_projectile(w: &mut World, pr: ProjectileId, begin: Option<fn(&mut Wor
     if end_doomed(w, pr, doomed) {
         return;
     }
-    spawn_begins(w, pr);
+    comp_spawn_begins(w, pr);
     if pm_ref(w, pr).dead {
         return;
     }
@@ -2059,9 +2133,8 @@ pub fn add_projectile(w: &mut World, pr: ProjectileId, begin: Option<fn(&mut Wor
 /// WorldTransforms argument true: the transform is taken as given, SelectTransform @3326 / @10425), from another
 /// actor's graph: SpawnedActorParent's death spawn (@16684), Firebolt's own. The owner's ability trigger
 /// (actorSpawnAbility), a plain Projectile at (x, y), then `add_projectile`. `dir`: the world direction (UE X, Y,
-/// Z), times the speed.
-/// Unverified: the direction is mirrored by the owner's facing as a notify's spawn (HandleActorPostSpawn's
-/// world-transform branch is not read for it).
+/// Z), times the speed, mirrored by the owner's facing as a notify's spawn (HandleActorPostSpawn @5786-6424:
+/// WorldTransforms selects the transform alone).
 /// `attack_id`: the call's AttackID argument when the graph passes one, else (or 0) the owner's count
 /// (HandleActorPostSpawn @2444-2747: the spawner's PlayerState BPI_GetPlayerAttackCount).
 #[allow(clippy::too_many_arguments, reason = "the call keeps the build function's parameters")]
@@ -2383,7 +2456,7 @@ pub fn list_projectile(w: &mut World, pr: ProjectileId) {
     if end_doomed(w, pr, doomed) {
         return;
     }
-    spawn_begins(w, pr);
+    comp_spawn_begins(w, pr);
     if pm_ref(w, pr).dead {
         return;
     }
@@ -2416,8 +2489,28 @@ pub fn spawn_world_projectile(w: &mut World, pr: ProjectileId, depth: Real) {
 
 /// `spawnBegins`: the begin overlaps on the new actor's HurtBox in FinishSpawningActor's UpdateOverlaps, ahead of
 /// AfterSpawnedActor.
+/// Deviation: the fighters' Hitframes are tested on a new projectile only; a World.actors actor or an item spawned
+/// under one meets it at the next per-tick test.
 pub fn spawn_begins(w: &mut World, pr: ProjectileId) {
     crate::combat::phases::spawn_hurt_begins(w, pr);
+    crate::combat::melee_actors::melee_spawn_begins(w, pr);
+}
+
+/// [`spawn_begins`] of a Comp_Spawner spawn, then BPI_SetInitialMovement @8407 (SpawnedActorParent @20742-20840):
+/// the launch's Velocity and MaxSpeed over what a begin overlap wrote. A projectile reflected there leaves its
+/// owner's SpawnedActors (ReflectProjectile @761) and still flies as launched. What begins behind the spawn
+/// (`melee_mesh_begins`) keeps what it writes. C023A_Music_Projectile's override @187 does not call the parent's;
+/// C019BlasterChargeProjectile's scales the velocity and calls it (scaled already in `initial_movement`).
+/// Deviation: a CompSpawnActor of the same spawner inside a begin overlap runs there, ahead of this write; the build
+/// queues it (SpawningActors @328, CheckNewActorQueue @7645) and serves it behind the write (@8491).
+fn comp_spawn_begins(w: &mut World, pr: ProjectileId) {
+    let p = pm_ref(w, pr);
+    let (vx, vy, max) = (p.vx, p.vy, p.max_speed);
+    spawn_begins(w, pr);
+    let p = pm(w, pr);
+    if !p.dead && p.class != crate::actors::ProjectileClass::C023AMusicProjectile {
+        (p.vx, p.vy, p.max_speed) = (vx, vy, max);
+    }
 }
 
 /// `spawnOverlap`: a spawned actor's hit box is on, and tested, where the actor spawns. Comp_Spawner

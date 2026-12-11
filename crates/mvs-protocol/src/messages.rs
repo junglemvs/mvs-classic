@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::loadout::NetLoadout;
 use crate::lobby_rules::{LobbyData, LobbyPlayer, LobbyStyle};
-use crate::names::clean_name;
+use crate::names::{clean_lobby_name, clean_name};
 use crate::online::{MatchStartMsg, PlayerCosmetics, PmBegin, PmPick, QueueFoundMsg, QueueMode, QueueParty};
 use crate::profile::{MatchRecord, MatchReportPlayer, ProfileWire, TrackerCounts};
 use crate::setup::MatchSetupWire;
@@ -33,6 +33,8 @@ pub enum ClientMessage {
     /// release version. Who the player is comes from the link, never from the message. The net service adds, never
     /// the game's own menus: `epic` this game's Epic product user id while Epic is signed in, `rtt` its smallest round
     /// trip to the relay (ms), `direct` the player's Direct connections setting (a match's path, `crate::path`).
+    /// (the port's own) `rematch`: the game takes a custom lobby match's rematch vote (`MatchStartMsg::vote`);
+    /// absent, an older game's (its lobby matches end with none).
     #[serde(rename = "hello")]
     Hello {
         proto: u32,
@@ -46,6 +48,8 @@ pub enum ClientMessage {
         rtt: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         direct: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rematch: Option<bool>,
     },
     #[serde(rename = "profile.icon")]
     ProfileIcon { icon: String },
@@ -77,12 +81,18 @@ pub enum ClientMessage {
     LobbySetAllowHazards { on: bool },
     #[serde(rename = "lobby.setMaps")]
     /// (the port's own) `weathers`: the leader's weather pick of each map, by its index in `maps`
-    /// (`LobbyRules::set_maps_with`); absent: each map keeps the pick it had.
+    /// (`LobbyRules::set_maps_with`). A map with no entry (`weathers` absent, or shorter than `maps`) keeps the pick
+    /// it had (Default for a map not enabled before); an entry that does not read is Default. The host core and
+    /// `set_maps_with` both follow this.
     LobbySetMaps {
         maps: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         weathers: Option<Vec<crate::weather::Weather>>,
     },
+    /// (the port's own) The leader's name of the game ('' clears it): shown as the lobby's title and in the custom
+    /// games list. An older host core does not know the message and drops it.
+    #[serde(rename = "lobby.setName")]
+    LobbySetName { name: String },
     /// One of the lobby's own settings (`lobby_rules::OptionKey`, by its key): the leader's.
     #[serde(rename = "lobby.setOption")]
     LobbySetOption { key: String, value: OptionWire },
@@ -94,12 +104,17 @@ pub enum ClientMessage {
     LobbyKickPlayer { id: String },
     #[serde(rename = "lobby.promoteNewLeader")]
     LobbyPromoteNewLeader { id: String },
-    /// `maps`: the enabled maps the match may draw from, the leader's game's `LobbyRules::match_maps` (a big match's
-    /// stages are known to the games only); absent: every enabled map.
+    /// `maps`: the enabled maps the match may draw from, the leader's game's `LobbyRules::match_maps` (the maps'
+    /// rotations and a big match's stages are known to the games only); absent (an older game): every enabled map.
+    /// `shape`: the match shape those maps were judged for (`LobbyRules::match_shape` in the leader's copy of the
+    /// lobby); the core refuses the start when the lobby's shape now differs (`LobbyRules::start_shape_holds`), absent
+    /// (an older game): not checked. Not a protocol bump: an older core ignores the field.
     #[serde(rename = "lobby.startMatch")]
     LobbyStartMatch {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         maps: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<crate::lobby_rules::MatchShape>,
     },
     /// `draw`: a random whole number in [0, 2^32) the game draws for each join; the core combines every human's into
     /// the found match's draws. `party`: the sender queues with its party. `rtt`: the game's smallest round trip to the relay (ms),
@@ -146,6 +161,12 @@ pub enum ClientMessage {
     },
     #[serde(rename = "pm.perks")]
     PmPerks { perks: Vec<String> },
+    /// (the port's own message) The sender's four perk slots ('' an empty one) while it picks, before its pm.perks:
+    /// at the perk page's entry and at each pick or clear (HandlePerkSelected / HandlePerksSelected, UI_PreMatch
+    /// PM@116010-117183). The core passes it on to the sender's human team-mates alone (the ally preview,
+    /// OnPreviewPerksToAlly). A core that does not know it ignores it.
+    #[serde(rename = "pm.perkPreview")]
+    PmPerkPreview { perks: Vec<String> },
     #[serde(rename = "pm.leave")]
     PmLeave,
     #[serde(rename = "match.loaded")]
@@ -179,7 +200,8 @@ pub enum ClientMessage {
     /// The answer to profile.ask: this player's own profile (None: none to give) for the asker `to`.
     #[serde(rename = "profile.tell")]
     ProfileTell { to: String, profile: Option<ProfileWire> },
-    /// The sender's rematch vote in a queue set, the first one only.
+    /// The sender's rematch vote in a queue set or (the port's own) after a lobby match whose start had `vote`, the
+    /// first one only.
     #[serde(rename = "match.vote")]
     MatchVote { yes: bool },
     #[serde(rename = "match.leave")]
@@ -451,6 +473,10 @@ pub enum ServerMessage {
     PmAll(PmAll),
     #[serde(rename = "pm.ready")]
     PmReady { slot: u32 },
+    /// (the port's own message) A team-mate's perk slots while it picks (pm.perkPreview as the core checked them),
+    /// to the sender's human team-mates only. A game that does not know it drops it whole.
+    #[serde(rename = "pm.perkPreview")]
+    PmPerkPreview { slot: u32, perks: Vec<String> },
     #[serde(rename = "pm.end")]
     PmEnd { why: PmEndWhy, name: String },
     #[serde(rename = "match.start")]
@@ -473,10 +499,11 @@ pub enum ServerMessage {
     /// A human of the match is away (`away`: its link dropped) or back.
     #[serde(rename = "match.away")]
     MatchAway { slot: u32, away: bool },
-    /// A rematch vote of a queue set, a human's or a bot's, to all.
+    /// A rematch vote of a queue set or of a lobby match's end, a human's or a bot's, to all.
     #[serde(rename = "match.votes")]
     MatchVotes { slot: u32, yes: bool },
-    /// A queue set's game decided: `wins` by team, `game` the games played; `rematch` true on every slot's yes.
+    /// A queue set's game decided: `wins` by team, `game` the games played; `rematch` true on every slot's yes. A
+    /// lobby match's vote ends with one too (its `wins` the lobby's matches since its start, never deciding).
     #[serde(rename = "match.set")]
     MatchSet { rematch: bool, wins: Vec<u32>, game: u32 },
     /// The answer to profile.get: None for an id not in the session, or no answer in time.
@@ -547,7 +574,13 @@ pub enum ServerMessage {
 impl ClientMessage {
     /// The message as its JSON text.
     pub fn text(&self) -> String {
-        serde_json::to_string(self).expect("a client message is always JSON")
+        let s = serde_json::to_string(self).expect("a client message is always JSON");
+        let join = matches!(self, Self::LobbyEnter { .. } | Self::LobbyJoin { .. } | Self::QueueJoin { .. });
+        match crate::mods::COSMETIC_ID.get() {
+            // (mods) a join carries this game's cosmetic pack id; a host without the rule ignores it
+            Some(id) if join && !id.is_empty() => format!("{},\"cos\":\"{id}\"}}", &s[..s.len() - 1]),
+            _ => s,
+        }
     }
 }
 
@@ -577,6 +610,7 @@ impl ServerMessage {
                 name.iter_mut().for_each(clean);
             }
             ServerMessage::LobbyState { data, who, .. } => {
+                data.name = clean_lobby_name(&data.name);
                 let rows = data.teams.iter_mut().flatten().chain(data.spectators.iter_mut()).chain(who.iter_mut());
                 rows.for_each(|p| clean(&mut p.username));
             }
@@ -600,12 +634,31 @@ impl ServerMessage {
 mod tests {
     use super::*;
 
+    /// pm.perkPreview both ways, and a type the enum does not know fails to read (the game drops it whole, as a
+    /// game of an older release drops pm.perkPreview).
+    #[test]
+    fn a_perk_preview_and_an_unknown_type() {
+        let up = ClientMessage::PmPerkPreview { perks: vec!["Perk_A".into(), String::new()] };
+        let t = up.text();
+        assert_eq!(t, r#"{"t":"pm.perkPreview","perks":["Perk_A",""]}"#);
+        assert_eq!(serde_json::from_str::<ClientMessage>(&t).unwrap(), up);
+        let down = ServerMessage::PmPerkPreview { slot: 2, perks: vec!["Perk_A".into()] };
+        let t = down.text();
+        assert_eq!(t, r#"{"t":"pm.perkPreview","slot":2,"perks":["Perk_A"]}"#);
+        assert_eq!(serde_json::from_str::<ServerMessage>(&t).unwrap(), down);
+        assert!(serde_json::from_str::<ServerMessage>(r#"{"t":"pm.somethingNew","slot":1}"#).is_err());
+    }
+
     #[test]
     fn names_and_bodies() {
         assert_eq!(ClientMessage::LobbyLeave.text(), r#"{"t":"lobby.leave"}"#);
         assert_eq!(
             ClientMessage::LobbySetOption { key: "mutator".into(), value: OptionWire::Number(3) }.text(),
             r#"{"t":"lobby.setOption","key":"mutator","value":3}"#
+        );
+        assert_eq!(
+            ClientMessage::LobbySetName { name: "Brawl".into() }.text(),
+            r#"{"t":"lobby.setName","name":"Brawl"}"#
         );
         assert_eq!(
             ServerMessage::MatchLeft { slot: -1, why: LeftWhy::LoadTimeout, tick: 0 }.text(),
@@ -637,13 +690,14 @@ mod tests {
             epic: Some("e1".into()),
             rtt: Some(80),
             direct: Some(false),
+            rematch: None,
         };
         assert_eq!(
             hello.text(),
             r#"{"t":"hello","proto":26,"name":"A","app":"1","epic":"e1","rtt":80,"direct":false}"#
         );
         let old: ClientMessage = serde_json::from_str(r#"{"t":"hello","proto":26,"name":"A","app":"1"}"#).unwrap();
-        assert!(matches!(old, ClientMessage::Hello { epic: None, rtt: None, direct: None, .. }));
+        assert!(matches!(old, ClientMessage::Hello { epic: None, rtt: None, direct: None, rematch: None, .. }));
         let report = ClientMessage::PathReport {
             relay: Some(90),
             peers: vec![
@@ -719,6 +773,7 @@ mod tests {
             weather: None,
             watcher: None,
             highlights: None,
+            vote: false,
         });
         m.clean_names();
         let ServerMessage::MatchStart(s) = m else { panic!("match.start") };

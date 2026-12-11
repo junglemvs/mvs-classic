@@ -26,8 +26,8 @@ use mvs_uasset::value::Value;
 
 use self::layout::{RowBuilder, material_collections, material_layout, parameter_texture};
 use self::resolve::{
-    BaseOverride, ResolvedMaterial, conv_bool, conv_num, conv_string, disable_depth_test, material_shader_map,
-    overridden, resolve_material,
+    BaseOverride, ResolvedMaterial, conv_bool, conv_num, conv_string, disable_depth_test, has_draw_map,
+    material_shader_map, overridden, resolve_material,
 };
 use self::sampling::{TextureLodGroups, load_texture_lod_groups, texture_sampling};
 use super::shadermap::{GLOBAL_CACHE_FILE, GLOBAL_SHADER_CACHE, Js, Obj, global_cache, write_array};
@@ -142,7 +142,16 @@ fn texture_bind(cx: &Cx<'_>, groups: &TextureLodGroups, r: Option<&str>) -> Resu
     if !cx.exists(r) {
         return Ok(Bind::White { missing: Some(r.to_owned()) });
     }
-    let t = cx.object(r)?;
+    let t = match cx.object(r) {
+        Ok(t) => t,
+        // A mod's texture package that holds no such export: the white texture, as for one not in the paks, and a
+        // line of the mod's report; the beta's import fails the entry.
+        Err(e) => {
+            let Some(l) = cx.left_out() else { return Err(e) };
+            l.add(r, "", format!("a texture that does not load, drawn white: {e}"));
+            return Ok(Bind::White { missing: Some(r.to_owned()) });
+        }
+    };
     if t.class() == "/Script/Engine.TextureRenderTarget2D" {
         let format = match t.prop("RenderTargetFormat") {
             Some(Value::Str(f)) => Some(f.clone()),
@@ -169,7 +178,17 @@ fn texture_bind(cx: &Cx<'_>, groups: &TextureLodGroups, r: Option<&str>) -> Resu
 /// The material's entry.
 fn bind_material(cx: &Cx<'_>, path: &str) -> Result<Vec<u8>, KindError> {
     let groups = load_texture_lod_groups(cx)?;
-    let m: ResolvedMaterial<'_> = resolve_material(cx, path)?;
+    let m: ResolvedMaterial<'_> = match resolve_material(cx, path) {
+        Ok(m) => m,
+        // A mod's material whose own object or a parent does not load: the default material, as a slot naming it
+        // binds (fighter draws `slot_ref`), and a line of the mod's report; the beta's import fails the entry.
+        Err(e) if path != DEFAULT_MATERIAL => {
+            let Some(l) = cx.left_out() else { return Err(e) };
+            l.add(path, "", format!("a material that does not load, drawn with the default material: {e}"));
+            return bind_material(cx, DEFAULT_MATERIAL);
+        }
+        Err(e) => return Err(e),
+    };
     let (blend, _) =
         overridden(cx, &m, BaseOverride::BlendMode, "BLEND_Opaque".to_owned(), "BLEND_Opaque".to_owned(), conv_string)?;
     let (shading, override_model) = overridden(
@@ -181,21 +200,30 @@ fn bind_material(cx: &Cx<'_>, path: &str) -> Result<Vec<u8>, KindError> {
         conv_string,
     )?;
     let (two_sided, _) = overridden(cx, &m, BaseOverride::TwoSided, false, false, conv_bool)?;
-    let content = material_shader_map(cx, &m.shader_map)?;
-    if content.record.code.b_share_code && path != DEFAULT_MATERIAL {
-        // A map cooked with bShareCode keeps its code in a shader code library (ShaderArchive-*.ushaderbytecode),
-        // which neither the beta nor the mods that have such maps (Minecraft Steve's Dummy materials) ship.
-        // Unverified: taken as UE 4.26's GetMaterialWithFallback, a surface material with no shaders draws as the
-        // default material (BaseEngine.ini DefaultMaterialName, WorldGridMaterial); not read from the exe.
+    // A material with no shaders to draw: cooked with no valid map (C023A_MissileCoreBall_MAT, which Gizmo's
+    // PS_C023A_CarOverheat names), or with bShareCode, whose code is in a shader code library
+    // (ShaderArchive-*.ushaderbytecode) neither the beta nor the mods that have such maps (Minecraft Steve's Dummy
+    // materials) ship.
+    // Unverified: taken as UE 4.26's GetMaterialWithFallback, a surface material with no shaders draws as the
+    // default material (BaseEngine.ini DefaultMaterialName, WorldGridMaterial); not read from the exe.
+    let no_map = !has_draw_map(cx, &m.shader_map)?;
+    let content = if no_map { None } else { Some(material_shader_map(cx, &m.shader_map)?) };
+    if path != DEFAULT_MATERIAL && content.as_ref().is_none_or(|c| c.record.code.b_share_code) {
         let domain = m.prop("MaterialDomain").and_then(|v| string(cx.cache, v));
         if domain.as_deref().is_none_or(|d| d == "MD_Surface") {
             return bind_material(cx, DEFAULT_MATERIAL);
         }
+        let why = if no_map { "no valid shader map" } else { "its map's code in a shader code library" };
         return Err(KindError::NotPorted(format!(
-            "material: {path}: a {} map with its code in a shader code library",
+            "material: {path}: a {} material with {why}",
             domain.unwrap_or_default()
         )));
     }
+    // (the default material itself with no map: the refusal's reason)
+    let content = match content {
+        Some(c) => c,
+        None => material_shader_map(cx, &m.shader_map)?,
+    };
     let map = &content.record;
     let layout = material_layout(cx, &m, &content)?;
     let ues = &map.material_compilation_output.uniform_expression_set;

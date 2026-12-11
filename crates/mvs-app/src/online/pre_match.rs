@@ -2,8 +2,8 @@
 //! and a queue set's rematch. It stands in for the build's character select manager (UCharacterSelectManager) and its
 //! notifications; the server keeps every deadline and its pm.all is the truth.
 //!
-//! pm.preview / pm.lock / pm.perks / pm.leave to the server, pm.begin / pm.preview / pm.locked / pm.all / pm.ready /
-//! match.start / pm.end from it. What arrives while no pre-match screen takes it is kept and handed over in order
+//! pm.preview / pm.lock / pm.perkPreview / pm.perks / pm.leave to the server, pm.begin / pm.preview / pm.locked /
+//! pm.all / pm.perkPreview / pm.ready / match.start / pm.end from it. What arrives while no pre-match screen takes it is kept and handed over in order
 //! when one attaches, never dropped. The server sends a bot's seed, not what is drawn from it: the game draws each
 //! bot's cosmetics and ring-out at pm.begin and puts them, and the bots' perks, into pm.locked, pm.all and
 //! match.start (tables.rs).
@@ -70,7 +70,8 @@ pub fn read_begin(m: &PmBegin, tables: &Tables) -> Option<PreMatchBegin> {
             })
             .collect(),
         me,
-        rematch: if m.kind == PmKind::Queue { m.rematch.clone() } else { None },
+        // (a queue set's next game, or (the port's own) a lobby set's rematch)
+        rematch: m.rematch.clone(),
         watcher: m.watcher.is_some(),
     })
 }
@@ -134,15 +135,19 @@ pub struct PreMatchStarted {
     pub watcher: Option<u32>,
     /// (the port's own) A lobby match's highlights (match.start's `highlights`): a queue's none.
     pub highlights: mvs_protocol::online::Highlights,
+    /// (the port's own) A lobby match's end holds a rematch vote (match.start's `vote`): never a queue's, whose set
+    /// always has one, nor a spectator's.
+    pub vote: bool,
 }
 
-/// What a screen is handed, in the order it came.
+/// What a screen is handed, in the order it came (`PerkPreview`: the port's own pm.perkPreview).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kept {
     Preview { slot: usize, pick: NetPick },
     Locked { slot: usize, pick: NetPick, cosmetics: Option<PlayerCosmetics> },
     All { picks: Vec<NetPick>, map: String, cosmetics: Vec<Option<PlayerCosmetics>> },
     Ready { slot: usize },
+    PerkPreview { slot: usize, perks: Vec<String> },
     Start(Box<PreMatchStarted>),
     End { why: PmEndWhy, name: String },
 }
@@ -217,7 +222,12 @@ impl NetPreMatch {
                 self.keep(Kept::All { picks, map, cosmetics });
             }
             ServerMessage::PmReady { slot } => self.keep(Kept::Ready { slot: *slot as usize }),
+            ServerMessage::PmPerkPreview { slot, perks } => {
+                self.keep(Kept::PerkPreview { slot: *slot as usize, perks: perks.clone() });
+            }
             ServerMessage::MatchStart(s) => {
+                let mut s = s.clone();
+                mvs_protocol::mods::receive(&mut s.setup);
                 if s.match_id.as_deref() != Some(self.begin.id.as_str()) {
                     return;
                 }
@@ -235,6 +245,7 @@ impl NetPreMatch {
                     weather: s.weather.unwrap_or_default(),
                     watcher: s.watcher,
                     highlights: s.highlights.unwrap_or_default(),
+                    vote: s.vote && s.watcher.is_none() && self.begin.kind == PmKind::Lobby,
                 };
                 self.started = Some(start.clone());
                 // (nothing more of the pre-match comes: the match's own messages follow)
@@ -305,6 +316,12 @@ impl NetPreMatch {
     /// The four slots ('' an empty one).
     pub fn perks(&self, perks: &[String]) -> Option<ClientMessage> {
         self.open.then(|| ClientMessage::PmPerks { perks: perks.iter().take(4).cloned().collect() })
+    }
+
+    /// (the port's own message) The four slots ('' an empty one) while the player picks: for the team-mates'
+    /// ally preview.
+    pub fn perk_preview(&self, perks: &[String]) -> Option<ClientMessage> {
+        self.open.then(|| ClientMessage::PmPerkPreview { perks: perks.iter().take(4).cloned().collect() })
     }
 
     /// Out of the pre-match (the leader's Back to Lobby, a game that goes): the server ends it for the others.
@@ -448,6 +465,27 @@ mod tests {
         assert!(read_begin(&bad, &t).is_none());
     }
 
+    /// pm.perkPreview (the port's own message): the page's slots go out as they are, a team-mate's come to the screen
+    /// in order with the rest, and nothing goes once the pre-match is over.
+    #[test]
+    fn perk_previews_go_out_and_come_in() {
+        let t = tables();
+        let mut pm = NetPreMatch::new(begin(&t));
+        let slots = vec!["sig".to_string(), String::new(), "g2".into(), String::new(), "fifth".into()];
+        let sent = pm.perk_preview(&slots);
+        assert!(matches!(&sent, Some(ClientMessage::PmPerkPreview { perks }) if perks[..] == slots[..4]), "{sent:?}");
+        pm.take(&msg(json!({ "t": "pm.ready", "slot": 2 })), &t);
+        pm.take(&msg(json!({ "t": "pm.perkPreview", "slot": 2, "perks": ["sig", ""] })), &t);
+        pm.attach();
+        let got = pm.delivered();
+        assert_eq!(
+            got,
+            [Kept::Ready { slot: 2 }, Kept::PerkPreview { slot: 2, perks: vec!["sig".into(), String::new()] }]
+        );
+        pm.leave();
+        assert!(pm.perk_preview(&slots).is_none(), "nothing after the leave");
+    }
+
     #[test]
     fn previews_are_debounced_and_the_lock_is_once() {
         let t = tables();
@@ -536,6 +574,7 @@ mod tests {
                 weather: Some(mvs_protocol::weather::Weather::of_name("night+snow").unwrap()),
                 watcher: None,
                 highlights: Some(mvs_protocol::online::Highlights { ko_cam: true, play: false }),
+                vote: false,
             })
         };
         pm.take(&start("other"), &t);

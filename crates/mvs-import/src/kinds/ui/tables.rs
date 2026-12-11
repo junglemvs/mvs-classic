@@ -501,6 +501,7 @@ pub const MENU_ROOTS: &[&str] = &[
     // the large promotions modal (UI_PromoTickerSmall ShowLargePromoAtIndex @4995, modal promoTicker) and the
     // PreDeterminedWidget classes of PROMOTIONS it creates (UI_PromoTickerLarge OnLoaded @5631)
     "UI/MainMenu/PromoTicker/UI_PromoTickerLarge",
+    "UI/MainMenu/PromoTicker/Winter2022/UI_Promo_Winter2022",
     "UI/MainMenu/PromoTicker/Cromulons/UI_Promo_Cromulons",
     "UI/MainMenu/PromoTicker/BatmanDay/UI_Promo_BatmanDay",
     "UI/MainMenu/PromoTicker/PreDeterminedPromoWidgets/UI_ScoobyMansionEventPromo_Shaggy",
@@ -899,9 +900,12 @@ pub const OFFLINE_MAPS_LOCAL: &[&str] = &[
     "map_M010",
 ];
 
-/// The home screen's promotions: a slug of the port's own and the Promotion's widget (`PROMOTIONS`).
+/// The build's promotions: a slug of the port's own and the Promotion's widget (`PROMOTIONS`). The home screen shows
+/// the port's own news instead (`mvs-ui` `promo::local_promotions`); the holidays' card draws the first one's
+/// thumbnail until its own picture is made.
 // Deviation: the port's own (the backend's promotions need the online service).
 pub const PROMOTIONS: &[(&str, &str)] = &[
+    ("festiversus", "UI/MainMenu/PromoTicker/Winter2022/UI_Promo_Winter2022"),
     ("cromulons", "UI/MainMenu/PromoTicker/Cromulons/UI_Promo_Cromulons"),
     ("batmanday", "UI/MainMenu/PromoTicker/BatmanDay/UI_Promo_BatmanDay"),
     ("scoobymansion", "UI/MainMenu/PromoTicker/PreDeterminedPromoWidgets/UI_ScoobyMansionEventPromo_Shaggy"),

@@ -286,9 +286,12 @@ fn depth_over(s: &WorldSphere, x: Real, y: Real, z0: Real, z1: Real, r: Real) ->
     if s.bx.is_some() {
         return crate::combat::boxes::seg_box_dist2(s, x, y, z0, x, y, z1) <= r * r;
     }
+    let rr = s.r + r;
+    if s.seg.is_some() {
+        return crate::combat::boxes::shape_seg_dist2(s, x, y, z0, x, y, z1) <= rr * rr;
+    }
     let (dx, dy) = (s.x - x, s.y - y);
     let dz = s.z.map_or(0.0, |z| z - crate::math::max(z0, crate::math::min(z1, z)));
-    let rr = s.r + r;
     dx * dx + dy * dy + dz * dz <= rr * rr
 }
 
@@ -338,6 +341,12 @@ pub fn stage_hit_actor_rows_typed(w: &World, a: ActorRef, rows: &[crate::combat:
             );
         }
     }
+}
+
+/// The root's place of the stage actor `a` (its K2_GetActorLocation).
+pub fn stage_actor_place(w: &World, a: ActorRef) -> V2 {
+    let s = actor(w, a);
+    V2 { x: s.x, y: s.y }
 }
 
 /// `StageActor.dead` of the stage's actor `i`.

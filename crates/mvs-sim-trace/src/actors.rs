@@ -1379,7 +1379,7 @@ pub fn actor_put(a: &WorldActor, x: &Wx) -> ActorRecord {
     };
     let mut o: Vec<(String, Value)> = Vec::new();
     plain_keys!(put a, x, o;
-        "charge" ~ charge, "elem" ~ elem, "lifetimePause" ~ lifetime_pause, "sizeScale" ~ size_scale, "dodge" ~ dodge, "doom" ~ doom, "mobility" ~ mobility, "stationaryCount" ~ stationary_count,
+        "charge" ~ charge, "elem" ~ elem, "lifetimePause" ~ lifetime_pause, "destroyFxBlocked" ~ destroy_fx_blocked, "destroySpawnBlocked" ~ destroy_spawn_blocked, "sizeScale" ~ size_scale, "dodge" ~ dodge, "doom" ~ doom, "mobility" ~ mobility, "stationaryCount" ~ stationary_count,
     );
     match &a.state {
         WorldActorState::Shockwave(s) => {
@@ -1546,11 +1546,22 @@ pub fn actor_load(a: &mut WorldActor, r: &ActorRecord, l: &mut Lx) {
     let Some(ob) = l.at("rest", |l| as_obj(&r.rest, l).cloned()) else { return };
     l.at("rest", |l| {
         plain_keys!(load a, ob, l;
-            "charge" ~ charge, "elem" ~ elem, "lifetimePause" ~ lifetime_pause, "sizeScale" ~ size_scale, "dodge" ~ dodge, "doom" ~ doom, "mobility" ~ mobility, "stationaryCount" ~ stationary_count,
+            "charge" ~ charge, "elem" ~ elem, "lifetimePause" ~ lifetime_pause, "destroyFxBlocked" ~ destroy_fx_blocked, "destroySpawnBlocked" ~ destroy_spawn_blocked, "sizeScale" ~ size_scale, "dodge" ~ dodge, "doom" ~ doom, "mobility" ~ mobility, "stationaryCount" ~ stationary_count,
         );
     });
-    let mut known: Vec<&str> =
-        vec!["charge", "elem", "lifetimePause", "sizeScale", "dodge", "doom", "mobility", "stationaryCount", "p"];
+    let mut known: Vec<&str> = vec![
+        "charge",
+        "elem",
+        "lifetimePause",
+        "destroyFxBlocked",
+        "destroySpawnBlocked",
+        "sizeScale",
+        "dodge",
+        "doom",
+        "mobility",
+        "stationaryCount",
+        "p",
+    ];
     match &mut a.state {
         WorldActorState::Shockwave(s) => {
             opt_load(&mut s.x, r.x, "x", l);
@@ -1806,6 +1817,8 @@ pub(crate) fn actor_make(r: &ActorRecord, l: &mut Lx) -> Option<WorldActor> {
         charge: None,
         elem: None,
         lifetime_pause: None,
+        destroy_fx_blocked: None,
+        destroy_spawn_blocked: None,
         size_scale: None,
         plat: None,
         dodge: None,
@@ -1987,6 +2000,15 @@ pub fn load_all(w: &mut World, projectiles: &[ProjectileRecord], actors: &[Actor
     w.actors.gone_mortars = l.gone_mortars.drain(..).map(|(_, k, a)| (k, a)).collect();
     w.actors.gone_items = l.gone_items.drain(..).map(|(_, k, i)| (k, i)).collect();
     w.actors.gone_actors = l.gone_actors.drain(..).map(|(_, k, a)| (k, a)).collect();
+    // (a gone item has its class data too: its own variables' `p` is written over the class's)
+    for n in 0..w.actors.gone_items.len() {
+        let (spawner, cls) = (w.actors.gone_items[n].1.spawner, w.actors.gone_items[n].1.cls);
+        if w.actors.gone_items[n].1.src == DefSrc::None
+            && let Some(src) = item_src(w, spawner, cls, l)
+        {
+            w.actors.gone_items[n].1.src = src;
+        }
+    }
     // A Bugs rocket's geometry is of its class data, not in the record: a rocket the load made has none.
     let ids: Vec<_> = w.actors.projectiles.ids().collect();
     for id in ids {
@@ -2044,24 +2066,36 @@ fn load_pass(w: &mut World, projectiles: &[ProjectileRecord], actors: &[ActorRec
     let made: Vec<_> =
         w.actors.items.iter().filter(|(_, i)| i.src == DefSrc::None).map(|(k, i)| (k, i.spawner, i.cls)).collect();
     for (k, spawner, cls) in made {
-        let cls_s = l.str(cls).to_owned();
-        let src = match spawner {
-            Some(_) => mvs_sim::world::items::resolve_def(w, spawner, &cls_s),
-            None => {
-                let items = w.data.items.as_ref().and_then(|d| d.actors.get_index_of(&cls_s));
-                let stage = w.data.stage.actors.as_ref().and_then(|m| m.get_index_of(&cls_s));
-                if items.is_some() && stage.is_some() {
-                    let m = "with no spawner, in the stage's and the items part's tables (the items part's taken)";
-                    l.miss(format_args!("item {cls_s} {m}"));
-                }
-                let at = |i: usize| u32::try_from(i).expect("a table index");
-                items.map(|i| DefSrc::Items(at(i))).or(stage.map(|i| DefSrc::Stage(at(i))))
-            }
-        };
-        match src {
-            Some(src) => w.actors.items.get_mut(k).expect("a live item").src = src,
-            None => l.miss(format_args!("item {cls_s}: no class data for its spawner")),
+        if let Some(src) = item_src(w, spawner, cls, l) {
+            w.actors.items.get_mut(k).expect("a live item").src = src;
         }
     }
     l.index(w);
+}
+
+/// The class data a made item's spawn took ([`load_pass`]), `None` (a miss) when its tables hold none.
+fn item_src(
+    w: &World,
+    spawner: Option<mvs_sim::fighter::FighterId>,
+    cls: mvs_sim::names::Name,
+    l: &mut Lx,
+) -> Option<DefSrc> {
+    let cls_s = l.str(cls).to_owned();
+    let src = match spawner {
+        Some(_) => mvs_sim::world::items::resolve_def(w, spawner, &cls_s),
+        None => {
+            let items = w.data.items.as_ref().and_then(|d| d.actors.get_index_of(&cls_s));
+            let stage = w.data.stage.actors.as_ref().and_then(|m| m.get_index_of(&cls_s));
+            if items.is_some() && stage.is_some() {
+                let m = "with no spawner, in the stage's and the items part's tables (the items part's taken)";
+                l.miss(format_args!("item {cls_s} {m}"));
+            }
+            let at = |i: usize| u32::try_from(i).expect("a table index");
+            items.map(|i| DefSrc::Items(at(i))).or(stage.map(|i| DefSrc::Stage(at(i))))
+        }
+    };
+    if src.is_none() {
+        l.miss(format_args!("item {cls_s}: no class data for its spawner"));
+    }
+    src
 }

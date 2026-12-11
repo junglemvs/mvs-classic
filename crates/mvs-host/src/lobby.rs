@@ -3,8 +3,8 @@
 //! to all members as "lobby.state" { id, ev, data }: the whole lobby and the event it stands for.
 
 use mvs_protocol::lobby_rules::{
-    BOT_DIFFICULTY_EXPERT, BOT_DIFFICULTY_MIN, LobbyPlayer, LobbyRules, LobbyStyle, MutatorSet, OptionKey, OptionValue,
-    WheelOptions, bot_name,
+    BOT_DIFFICULTY_EXPERT, BOT_DIFFICULTY_MIN, LobbyPlayer, LobbyRules, LobbyStyle, MatchShape, MutatorSet, OptionKey,
+    OptionValue, WheelOptions, bot_name,
 };
 use mvs_protocol::messages::{HostWhy, LobbyErrorWhy, LobbyRefusedWhy, RefusedWhy, ServerMessage};
 use mvs_protocol::names::clean_name;
@@ -17,7 +17,7 @@ use mvs_protocol::weather::Weather;
 use serde_json::{Map, Value};
 
 use crate::HostEvent;
-use crate::core::{Core, INVITED_MAX, Lobby, RENAME_MS, asset_name, int, map_name, text};
+use crate::core::{Core, INVITED_MAX, Lobby, PmId, PmPhase, RENAME_MS, asset_name, int, map_name, text};
 use crate::link::ConnKey;
 
 /// A setting's value as a member sends it: the key's value when the row takes it (optionValue).
@@ -274,15 +274,27 @@ impl Core {
         self.watch_late(k);
     }
 
-    /// A leader's request on a lobby that is not in a match or its pre-match.
+    /// A leader's request on a lobby that is not in a match, its pre-match or (the port's own) its rematch vote.
     fn leader_of(&self, k: ConnKey) -> bool {
         let c = self.c(k);
         c.in_lobby
-            && self.lobby.as_ref().is_some_and(|l| l.rules.leader_id == c.id && l.match_id.is_none() && l.pm.is_none())
+            && self
+                .lobby
+                .as_ref()
+                .is_some_and(|l| l.rules.leader_id == c.id && l.match_id.is_none() && l.pm.is_none() && l.set.is_none())
     }
 
     fn pm_kind(&self, k: ConnKey) -> Option<PmKind> {
         self.c(k).pm.and_then(|p| self.pms.get(&p)).map(|p| p.kind)
+    }
+
+    /// In a lobby's pre-match before its match starts (the pick and the perks). A lobby set's later phases (its match,
+    /// the vote, the wait for the rematch) are left by going back to the lobby (gone_on).
+    fn in_lobby_pre_match(&self, k: ConnKey) -> bool {
+        self.c(k)
+            .pm
+            .and_then(|p| self.pms.get(&p))
+            .is_some_and(|p| p.kind == PmKind::Lobby && matches!(p.phase, PmPhase::Pick | PmPhase::Perks))
     }
 
     /// In the queue or a found match (inQueue).
@@ -328,6 +340,7 @@ impl Core {
         c.name.clone_from(&name);
         c.icon = asset_name(m.get("icon")).unwrap_or_default();
         c.app = app_of(m.get("app").unwrap_or(&Value::Null));
+        c.rematch = m.get("rematch") == Some(&Value::Bool(true));
         c.named = true;
         let (id, icon, in_lobby) = (c.id.clone(), c.icon.clone(), c.in_lobby);
         self.send(k, &ServerMessage::Welcome { id: id.clone(), name: name.clone() });
@@ -375,7 +388,7 @@ impl Core {
     /// BPI_StartCustomGameLobby, and the return to the lobby after a match: the lobby screen is up. The host's player
     /// makes the session's lobby with their first one, its first member and leader.
     pub(crate) fn on_lobby_enter(&mut self, k: ConnKey, m: &Map<String, Value>) {
-        if !self.c(k).named || self.pm_kind(k) == Some(PmKind::Lobby) {
+        if !self.c(k).named || self.in_lobby_pre_match(k) {
             return;
         }
         self.gone_on(k);
@@ -400,6 +413,7 @@ impl Core {
                 up: Default::default(),
                 match_id: None,
                 pm: None,
+                set: None,
             });
             self.join_lobby(k);
         }
@@ -414,7 +428,7 @@ impl Core {
         let id = self.c(k).id.clone();
         let l = self.lobby.as_ref().is_some_and(|l| asked == l.id) && !self.kicked.contains(&id);
         let c = self.c(k);
-        if !c.named || c.match_id.is_some() || self.pm_kind(k) == Some(PmKind::Lobby) {
+        if !c.named || c.match_id.is_some() || self.in_lobby_pre_match(k) {
             return;
         }
         if l {
@@ -510,8 +524,7 @@ impl Core {
     }
 
     /// SetMaps { maps }: MapData names (a game without a stage for the match's map plays on the default one).
-    /// (the port's own) `weathers`: the weather pick of each map, by its index in `maps` (one that does not read is
-    /// Default); absent, each map that stays keeps its pick.
+    /// (the port's own) `weathers`: the weather pick of each map (the rule is `LobbySetMaps`'s doc).
     pub(crate) fn on_lobby_set_maps(&mut self, k: ConnKey, m: &Map<String, Value>) {
         if !self.leader_of(k) {
             return;
@@ -524,7 +537,7 @@ impl Core {
                 let Some(map) = map_name(v) else { continue };
                 let kept = self.lobby_ref().rules.weather_of(&map);
                 let pick = match sent {
-                    Some(w) => w.get(i).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
+                    Some(w) => w.get(i).map_or(kept, |v| serde_json::from_value(v.clone()).unwrap_or_default()),
                     None => kept,
                 };
                 maps.push(map);
@@ -533,6 +546,17 @@ impl Core {
         }
         self.lobby_mut().rules.set_maps_with(&maps, &weathers);
         self.lobby_state("enabledMaps", None, None);
+    }
+
+    /// (the port's own) SetName { name }: the leader's name of the game, cleaned and kept unless it holds a word of the
+    /// bad-words list (then the lobby stays as it was, and the asker alone is answered).
+    pub(crate) fn on_lobby_set_name(&mut self, k: ConnKey, m: &Map<String, Value>) {
+        if !self.leader_of(k) {
+            return;
+        }
+        let name = text(m.get("name"), 256);
+        let refused = self.name_refused.clone();
+        self.lobby_change(k, "name", |r| r.set_name(&name, &refused));
     }
 
     /// (the port's own) SetOption { key, value }: one of the lobby's settings, as its row allows.
@@ -657,7 +681,7 @@ impl Core {
         let c = self.c(k);
         let Some(l) = self.lobby.as_ref().filter(|_| c.in_lobby) else { return };
         let Some(on) = m.get("on").and_then(Value::as_bool) else { return };
-        if l.match_id.is_some() || l.pm.is_some() || !l.up.contains(&c.id) {
+        if l.match_id.is_some() || l.pm.is_some() || l.set.is_some() || !l.up.contains(&c.id) {
             return;
         }
         let id = c.id.clone();
@@ -668,7 +692,7 @@ impl Core {
     pub(crate) fn on_lobby_join_team(&mut self, k: ConnKey, m: &Map<String, Value>) {
         let c = self.c(k);
         let Some(l) = self.lobby.as_ref().filter(|_| c.in_lobby) else { return };
-        if l.match_id.is_some() || l.pm.is_some() {
+        if l.match_id.is_some() || l.pm.is_some() || l.set.is_some() {
             return;
         }
         let id = c.id.clone();
@@ -677,12 +701,17 @@ impl Core {
     }
 
     /// JoinSpectators: the sender leaves its team for the spectators (refused: a full spectator block).
-    /// (the port's own) While the lobby's match runs the join is let in for a member not in it, who then watches it
-    /// (watch_late); during its pre-match it is refused.
+    /// (the port's own) While the lobby's match or pre-match runs the join is let in for a member not in it, who then
+    /// watches the match (watch_late: at once, or from the match's start); a member in the pre-match or the match, and
+    /// anyone during the lobby's rematch vote and wait, is refused.
     pub(crate) fn on_lobby_join_spectators(&mut self, k: ConnKey) {
         let c = self.c(k);
         let Some(l) = self.lobby.as_ref().filter(|_| c.in_lobby) else { return };
-        if l.pm.is_some() || (l.match_id.is_some() && (c.match_id.is_some() || c.watching.is_some())) {
+        // (refused to a member in the pre-match, its match or the lobby's rematch vote and wait; one in none of them
+        // watches the match from its start, or from now when it runs)
+        // (the set runs from its match's start: the vote and the wait are a set with its match over)
+        let voting = l.set.is_some() && l.match_id.is_none();
+        if voting || c.pm.is_some() || c.watch_pm.is_some() || c.match_id.is_some() || c.watching.is_some() {
             return;
         }
         let id = c.id.clone();
@@ -696,7 +725,7 @@ impl Core {
     pub(crate) fn on_lobby_join_players(&mut self, k: ConnKey) {
         let c = self.c(k);
         let Some(l) = self.lobby.as_ref().filter(|_| c.in_lobby) else { return };
-        if l.match_id.is_some() || l.pm.is_some() {
+        if l.match_id.is_some() || l.pm.is_some() || l.set.is_some() {
             return;
         }
         let id = c.id.clone();
@@ -712,11 +741,13 @@ impl Core {
     /// row's that the port lacks is drawn from them, as a queue's bots: one pick for every game). The lobby's ready
     /// list and screens are cleared as at a match's start; the lobby stays (a pre-match that ends sends its members
     /// to the main menu).
-    /// (the port's own) `maps`: the enabled maps the leader's game says hold the match (a big match's stages, which
-    /// only the games know): the map is drawn from those of them the lobby has enabled, every enabled one when it is
-    /// absent from a start of four or fewer; none left, or none sent for a bigger lobby (the leader's game judged a
-    /// stale copy of the lobby), refuses the start.
-    /// The spectators are ready as the players are (NotAllPlayersReady); those whose lobby screen is up and who are
+    /// (the port's own) `maps`: the enabled maps the leader's game says hold the match (those whose rotation holds
+    /// the match's team style, a big match's stages: map data only the games have): the map is drawn from those of
+    /// them the lobby has enabled, every enabled one when it is absent (an older game) from a start of four or fewer;
+    /// none left, or none sent for a bigger lobby (the leader's game judged a stale copy of the lobby), refuses the
+    /// start. `shape`: the match shape the maps were judged for; a lobby that has another now refuses the start
+    /// (`LobbyRules::start_shape_holds`).
+    /// Only the players are waited for to be ready (NotAllPlayersReady; a spectator need not be); those whose lobby screen is up and who are
     /// in nothing else watch the match, in the lobby's order (their watcher index); the others are left out of it.
     /// None picks in the pre-match or is waited for there.
     /// Unverified: the build's spectators are the backend's; who of them watches is the port's rule.
@@ -727,7 +758,12 @@ impl Core {
         }
         let l = self.lobby_ref();
         let r = &l.rules;
-        if !r.can_start_match() || l.members.keys().any(|id| !r.ready.contains(id)) {
+        if !r.can_start_match() || l.members.keys().any(|id| !r.is_spectator(id) && !r.ready.contains(id)) {
+            return self.send(k, &ServerMessage::LobbyStartFailed);
+        }
+        // (a shape sent that does not read is as good as a different one)
+        let shape = m.get("shape").filter(|v| !v.is_null()).map(|v| serde_json::from_value::<MatchShape>(v.clone()));
+        if shape.as_ref().is_some_and(Result::is_err) || !r.start_shape_holds(shape.and_then(Result::ok)) {
             return self.send(k, &ServerMessage::LobbyStartFailed);
         }
         let maps: Vec<String> = match m.get("maps") {
@@ -741,13 +777,7 @@ impl Core {
         if maps.is_empty() {
             return self.send(k, &ServerMessage::LobbyStartFailed);
         }
-        let free = |id: &String| {
-            l.up.contains(id)
-                && l.members.get(id).and_then(|p| self.clients.get(p)).is_some_and(|c| {
-                    c.pm.is_none() && c.match_id.is_none() && c.watch_pm.is_none() && c.watching.is_none()
-                })
-        };
-        let watching: Vec<String> = r.spectators.iter().map(|p| p.account_id.clone()).filter(free).collect();
+        let watching = self.lobby_watching();
         let (setup, usernames, ids) = setup_wire(r, &watching);
         // (the sim's team count: a player's team is its slot modulo it, where the set-up names none)
         let teams = team_count(setup.team_style, ids.len());
@@ -831,12 +861,11 @@ impl Core {
         let watchers: Vec<ConnKey> =
             watching.iter().filter_map(|id| self.lobby_ref().members.get(id).copied()).collect();
         let pm = self.new_pre_match(PmKind::Lobby, None, true, team_style, Some(&maps), players, base, &peers, None);
-        self.pm_mut(pm).watchers = watchers.iter().copied().map(Some).collect();
-        for (i, &w) in watchers.iter().enumerate() {
-            let c = self.cm(w);
-            c.watch_pm = Some(pm);
-            c.watcher = u32::try_from(i).expect("a watcher index");
-        }
+        // (the port's own) the maps a rematch draws from: those the start held to the match's shape
+        let p = self.pm_mut(pm);
+        p.maps_played = vec![p.map.clone()];
+        p.maps = maps;
+        self.set_lobby_watchers(pm, &watchers);
         // (the port's own) the leader's weather pick of the drawn map, told at match.start
         let weather = self.lobby_ref().rules.weather_of(&self.pm(pm).map);
         self.pm_mut(pm).weather = weather;
@@ -845,6 +874,79 @@ impl Core {
             self.cm(p).pm = Some(pm);
         }
         self.begin_pre_match(pm);
+    }
+
+    /// The lobby's spectators who watch its next match: those whose lobby screen is up and who are in nothing else,
+    /// in the lobby's order.
+    pub(crate) fn lobby_watching(&self) -> Vec<String> {
+        let l = self.lobby_ref();
+        let free = |id: &String| {
+            l.up.contains(id)
+                && l.members.get(id).and_then(|p| self.clients.get(p)).is_some_and(|c| {
+                    c.pm.is_none() && c.match_id.is_none() && c.watch_pm.is_none() && c.watching.is_none()
+                })
+        };
+        l.rules.spectators.iter().map(|p| p.account_id.clone()).filter(free).collect()
+    }
+
+    /// A lobby pre-match's spectators, by watcher index.
+    pub(crate) fn set_lobby_watchers(&mut self, pm: PmId, watchers: &[ConnKey]) {
+        self.pm_mut(pm).watchers = watchers.iter().copied().map(Some).collect();
+        for (i, &w) in watchers.iter().enumerate() {
+            let c = self.cm(w);
+            c.watch_pm = Some(pm);
+            c.watcher = u32::try_from(i).expect("a watcher index");
+        }
+    }
+
+    /// (the port's own) A lobby set's rematch, before its pm.begin: the next map drawn from the start's maps (each
+    /// as likely, none played again before every one was, as a queue set's next game), the leader's weather pick of
+    /// it, the spectators who watch it chosen as at a start (`setup.spectators` theirs), and the lobby's ready list
+    /// and screens of the set's players and the chosen spectators cleared. The players, teams, bots and rules are the set's: the lobby's options as
+    /// the set's first match started.
+    /// Unverified: a lobby rematch is the port's own (the build's custom games end to the lobby); its map rule is the
+    /// port's.
+    pub(crate) fn lobby_rematch(&mut self, pm: PmId) {
+        let p = self.pm(pm);
+        let mut left: Vec<String> = p.maps.iter().filter(|m| !p.maps_played.contains(m)).cloned().collect();
+        if left.is_empty() {
+            let last = p.map.clone();
+            left = p.maps.iter().filter(|m| **m != last).cloned().collect();
+            self.pm_mut(pm).maps_played = vec![last];
+        }
+        if left.is_empty() {
+            left.clone_from(&self.pm(pm).maps);
+        }
+        if !left.is_empty() {
+            let n = u64::try_from(left.len()).expect("a map count");
+            let map = left.swap_remove(usize::try_from(self.rand.int(0, n)).expect("below the count"));
+            let p = self.pm_mut(pm);
+            p.maps_played.push(map.clone());
+            p.map = map;
+        }
+        let watching = self.lobby_watching();
+        let r = &self.lobby_ref().rules;
+        let weather = r.weather_of(&self.pm(pm).map);
+        let spectators: Vec<SpectatorWire> = watching
+            .iter()
+            .filter_map(|id| r.find(id))
+            .map(|p| SpectatorWire { account_id: p.account_id.clone(), username: p.username.clone() })
+            .collect();
+        let watchers: Vec<ConnKey> =
+            watching.iter().filter_map(|id| self.lobby_ref().members.get(id).copied()).collect();
+        let p = self.pm_mut(pm);
+        p.weather = weather;
+        p.setup.spectators = spectators;
+        self.set_lobby_watchers(pm, &watchers);
+        // (only the set's players and the spectators who watch leave the lobby screen: a member who came in meanwhile
+        // keeps its screen and its READY)
+        let mut gone: Vec<String> = self.pm(pm).players.iter().filter(|x| !x.bot).map(|x| x.id.clone()).collect();
+        gone.extend(watching);
+        let l = self.lobby_mut();
+        l.rules.ready.retain(|id| !gone.contains(id));
+        l.up.retain(|id| !gone.contains(id));
+        l.set = None;
+        l.pm = Some(pm);
     }
 
     /// A seed or a pick: a queue match's from its generator, else the host's own (drawSeed).

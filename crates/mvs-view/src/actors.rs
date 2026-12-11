@@ -965,10 +965,13 @@ impl ActorViews {
             warn_once(&mut self.undrawn, format!("{name}: actor mesh {mesh} is not a skin sub-mesh"));
             return View::Shared;
         };
-        let (Some(info), Some(keys)) = (info, keys) else {
+        let (Some(info), Some(mut keys)) = (info, keys) else {
             warn_once(&mut self.undrawn, format!("{name}: actor mesh {mesh} not loaded"));
             return View::Shared;
         };
+        if let Some(d) = host.draws_of(w, from) {
+            d.pad_own(&mut keys, &info);
+        }
         let scale = pr.scale;
         let has_rel = (sk.loc[0].abs() > 1e-6 || sk.loc[1].abs() > 1e-6)
             || sk.rot.iter().zip(IDENT).any(|(a, b)| (a - b).abs() > 1e-6);

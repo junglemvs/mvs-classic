@@ -157,8 +157,8 @@ pub const WIND_RAMP_IN: Real = 5.0;
 /// Wind: the gust's lift (units a second) on a fighter off the ground, so it swoops them up as it carries them.
 pub const WIND_AIR_LIFT: Real = 300.0;
 pub const WIND_RAMP_OUT: Real = 24.0;
-/// Black Hole: its middle's height over the main floor's top (units), the ticks it takes to open and to close (the
-/// window's last), its core's radius and the reach of its pull (units).
+/// Black Hole: its middle's height over the main floor's top (units; over the whole floor's middle, `floor_middle`),
+/// the ticks it takes to open and to close (the window's last), its core's radius and the reach of its pull (units).
 pub const HOLE_HEIGHT: Real = 520.0;
 pub const HOLE_OPEN: i32 = 60;
 pub const HOLE_CLOSE: i32 = 30;
@@ -422,7 +422,36 @@ pub fn hole_at(w: &World, part: Real) -> Option<Hole> {
     }
     let open = max(min(min(t / HOLE_OPEN as Real, (len - t) / HOLE_CLOSE as Real), 1.0), 0.0);
     let g = &w.stage.ground;
-    Some(Hole { x: narrow((g.left + g.right) / 2.0), y: narrow(g.top) + HOLE_HEIGHT, open, age: t })
+    Some(Hole { x: floor_middle(w), y: narrow(g.top) + HOLE_HEIGHT, open, age: t })
+}
+
+/// How far a walking box's top may lie from the main floor's and still be a piece of it (units).
+const FLOOR_PIECE_TOP: f64 = 1.0;
+
+/// The middle of the whole main floor: the span of `stage.ground` and every walking box solid of the stage's data
+/// (enabled at the match's start) whose top is the ground's, so a floor split into pieces (the Mansion's outer
+/// floors and trapdoors, a split EDGE) has its hole over the whole floor's middle, not over one piece's.
+fn floor_middle(w: &World) -> Real {
+    use crate::consts::SOLID_FLOOR;
+    use mvs_data::stage::SolidKind;
+    let g = &w.stage.ground;
+    let (mut left, mut right, top) = (g.left, g.right, g.top);
+    for s in w.data.stage.solids.iter().flatten() {
+        if s.kind != SolidKind::Box || s.flags & SOLID_FLOOR == 0 || s.enabled == Some(false) {
+            continue;
+        }
+        if (s.center[2] + s.half_extent[2] - top).abs() > FLOOR_PIECE_TOP {
+            continue;
+        }
+        let (l, r) = (-(s.center[1] + s.half_extent[1]), -(s.center[1] - s.half_extent[1]));
+        if l < left {
+            left = l;
+        }
+        if r > right {
+            right = r;
+        }
+    }
+    crate::math::narrow((left + right) / 2.0)
 }
 
 /// Black Hole: each live player not in a hit's pause or launch pulled toward it (swept, as Wind's push; along the

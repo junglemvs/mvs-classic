@@ -59,6 +59,8 @@ pub struct Mods {
     deep: Vec<String>,
     report: Option<ModReport>,
     characters: Vec<ModRow>,
+    /// The store the game opened, when it is not the data folder's own.
+    store: Option<PathBuf>,
     /// What the last add did, and a list that could not be saved.
     notes: Vec<Note>,
     /// The list's or the files' changes so far, and the count the last state answer was asked at: the layer's state
@@ -125,6 +127,7 @@ impl Mods {
             deep: Vec::new(),
             report: None,
             characters: Vec::new(),
+            store: None,
             notes: Vec::new(),
             changes: 0,
             answered: 0,
@@ -169,6 +172,9 @@ impl Mods {
         if scan(&self.dir, &mut self.list) {
             changed = true;
             self.save();
+        }
+        if self.read_gameplay() {
+            changed = true;
         }
         if seen != self.seen {
             changed = true;
@@ -221,21 +227,43 @@ impl Mods {
     /// The report of the layer in `store`, read again (after an apply).
     pub fn read_report(&mut self, store: &Path) {
         self.report = mvs_import::mods::read_report(store);
-        self.characters = mvs_store::chars_layer::read_chars(&mvs_store::chars_layer::chars_dir(store))
-            .ok()
-            .flatten()
+        self.store = Some(store.to_path_buf());
+        self.read_gameplay();
+    }
+
+    /// The gameplay mods' rows (custom characters, Arya's extra perks), each with its switch. True when they changed.
+    fn read_gameplay(&mut self) -> bool {
+        let data = self.dir.parent().unwrap_or(&self.dir);
+        let store = self.store.clone().unwrap_or_else(|| data.join("store"));
+        let mut found: Vec<(String, String)> =
+            mvs_store::chars_layer::read_chars(&mvs_store::chars_layer::chars_dir(&store))
+                .ok()
+                .flatten()
+                .into_iter()
+                .flat_map(|manifest| manifest.characters)
+                .map(|e| {
+                    let name = e.key.chars().take(1).flat_map(char::to_uppercase).chain(e.key.chars().skip(1)).collect();
+                    (e.key, name)
+                })
+                .collect();
+        if self.dir.join("Arya-Extra-Perks.mvsperks").is_file() {
+            found.push((mvs_store::ARYA_PERKS_KEY.to_owned(), "Arya extra perks".to_owned()));
+        }
+        let rows: Vec<ModRow> = found
             .into_iter()
-            .flat_map(|manifest| manifest.characters)
-            .map(|entry| ModRow {
-                file: format!("character:{}", entry.key),
-                name: entry.key.chars().take(1).flat_map(char::to_uppercase).chain(entry.key.chars().skip(1)).collect(),
-                on: true,
+            .map(|(key, name)| ModRow {
+                on: !self.dir.join(format!("{key}.off")).exists(),
+                file: format!("character:{key}"),
+                name,
                 character: true,
                 applied: true,
-                changes: w::CHARACTER_MOD_INSTALLED.to_owned(),
+                changes: "Gameplay mod: restart the game after switching".to_owned(),
                 ..ModRow::default()
             })
             .collect();
+        let changed = rows != self.characters;
+        self.characters = rows;
+        changed
     }
 
     /// The "Use mods" switch set.
@@ -252,6 +280,16 @@ impl Mods {
     }
 
     pub fn toggle(&mut self, file: &str) {
+        if let Some(key) = file.strip_prefix("character:") {
+            let off = self.dir.join(format!("{key}.off"));
+            let done = if off.exists() { std::fs::remove_file(&off) } else { std::fs::write(&off, "off\n") };
+            if let Err(e) = done {
+                self.notes.push(Note::new(w::mods_not_saved(&e.to_string()), Tone::Bad));
+            }
+            self.read_gameplay();
+            self.changed();
+            return;
+        }
         if let Some(e) = self.list.mods.iter_mut().find(|m| m.file == file) {
             e.on = !e.on;
             self.changed();
@@ -306,13 +344,11 @@ impl Mods {
     }
 
     /// The page's view: `stale` the layer's state answer (the state op's `mods_stale`), `applying` a mods run going
-    /// on, `store_given` a store given to the launcher.
-    pub fn view(&self, stale: bool, applying: bool, store_given: bool) -> ModsView {
+    /// on.
+    pub fn view(&self, stale: bool, applying: bool) -> ModsView {
         let files: Vec<ModFile> =
             self.seen.iter().map(|s| ModFile { file: s.file.clone(), bytes: s.bytes, relaunch: s.relaunch }).collect();
-        let applied = if store_given {
-            Applied::StoreGiven
-        } else if applying {
+        let applied = if applying {
             Applied::Applying
         } else if let Some(why) = &self.failed {
             Applied::Failed(why.clone())
@@ -527,7 +563,7 @@ mod tests {
     fn the_list_follows_the_folder_and_is_saved() {
         let data = temp("list");
         let mut m = Mods::new(&data);
-        assert!(m.list.mods.is_empty() && m.view(false, false, false).applied == Applied::Current);
+        assert!(m.list.mods.is_empty() && m.view(false, false).applied == Applied::Current);
         std::fs::create_dir_all(m.dir().join("shrek/inner")).unwrap();
         std::fs::write(m.dir().join("Luffy_P.pak"), b"luffy").unwrap();
         std::fs::write(m.dir().join("Sonic_Pv3.5.pak"), b"sonic").unwrap();
@@ -536,12 +572,12 @@ mod tests {
         let at = m.changes();
         assert!(m.rescan());
         assert_eq!(m.list.mods.len(), 3);
-        assert_eq!(m.view(false, false, false).applied, Applied::Pending);
+        assert_eq!(m.view(false, false).applied, Applied::Pending);
         // a state asked before the change does not clear it; one asked after it does
         m.answered(at);
         assert!(m.dirty());
         m.answered(m.changes());
-        assert!(!m.dirty() && m.view(false, false, false).applied == Applied::Current);
+        assert!(!m.dirty() && m.view(false, false).applied == Applied::Current);
         m.toggle("Luffy_P.pak");
         assert!(m.dirty());
         m.move_to("Sonic_Pv3.5.pak", 0);
@@ -553,7 +589,7 @@ mod tests {
         let (paks, names) = m.paks();
         assert_eq!(names, ["Sonic_Pv3.5", "ShrekV2"]);
         assert_eq!(paks[1], m.dir().join("shrek").join("ShrekV2_P.pak"));
-        let v = m.view(false, false, false);
+        let v = m.view(false, false);
         assert_eq!(v.rows[2].name, "ShrekV2");
         assert!(v.notes.iter().any(|n| n.text == w::deep_pak("shrek/inner")));
         // a file changed in place changes its stamp
@@ -561,11 +597,11 @@ mod tests {
         std::fs::write(&paks[0], b"sonic, newer").unwrap();
         assert_ne!(stamp(&paks), before);
         m.set_use(false);
-        assert!(m.paks().0.is_empty() && m.view(false, false, false).on == 0);
+        assert!(m.paks().0.is_empty() && m.view(false, false).on == 0);
         assert!(!ModList::load(&data.join("mods.json")).use_mods);
         std::fs::remove_file(m.dir().join("Luffy_P.pak")).unwrap();
         m.rescan();
-        assert_eq!(m.view(false, false, false).rows.len(), 2);
+        assert_eq!(m.view(false, false).rows.len(), 2);
         let _ = std::fs::remove_dir_all(&data);
     }
 
@@ -610,16 +646,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
-    /// A failed apply shows on the page with its reason until the next apply clears it; a store given to the
-    /// launcher takes no layer.
+    /// A failed apply shows on the page with its reason until the next apply clears it.
     #[test]
     fn a_failed_apply_is_shown() {
         let data = temp("failed");
         let mut m = Mods::new(&data);
         m.failed = Some("the mod layer is not built yet".into());
-        assert_eq!(m.view(true, false, false).applied, Applied::Failed("the mod layer is not built yet".into()));
-        assert_eq!(m.view(true, true, false).applied, Applied::Applying);
-        assert_eq!(m.view(true, false, true).applied, Applied::StoreGiven);
+        assert_eq!(m.view(true, false).applied, Applied::Failed("the mod layer is not built yet".into()));
+        assert_eq!(m.view(true, true).applied, Applied::Applying);
         let _ = std::fs::remove_dir_all(&data);
     }
 }

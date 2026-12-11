@@ -52,6 +52,8 @@ pub struct StagePrep {
     sc: crate::scenery::SceneryOut,
     /// A custom stage's own shapes, lights and snow (its layout's).
     own: crate::stage_look::OwnLook,
+    /// A beta stage (no custom layout over it): it takes its Christmas decorations.
+    beta: bool,
     /// A loader's recorded copies and writes (None: made on the frame thread's context).
     recorded: Option<Recorded>,
     /// Its time, ms.
@@ -165,7 +167,7 @@ fn prepare_stage(
         let _ = assets.mesh(p);
     }
     let ms = t0.elapsed().as_secs_f64() * 1e3;
-    Ok(StagePrep { key, draw, data, shadows, vlm, view, sky, sc, own, recorded: None, ms })
+    Ok(StagePrep { key, draw, data, shadows, vlm, view, sky, sc, own, beta: layout.is_none(), recorded: None, ms })
 }
 
 impl Renderer {
@@ -196,7 +198,7 @@ impl Renderer {
         if let Some(r) = &p.recorded {
             self.gpu().run_recorded(r);
         }
-        let StagePrep { key, draw, data, shadows, vlm, view, sky, mut sc, own: own_look, .. } = p;
+        let StagePrep { key, draw, data, shadows, vlm, view, sky, mut sc, own: own_look, beta, .. } = p;
         let store = self.assets().store();
         let (mut statics, key_channel) = stage_meshes(self, &draw, &data)?;
         let mut run = crate::scenery::SceneryRun::new(
@@ -213,6 +215,10 @@ impl Renderer {
         statics.append(&mut sc.statics);
         statics.extend(own);
         statics.extend(crate::ism::foliage_statics(self, &mut sc)?);
+        // (the port's own: a beta stage's Christmas presents and tree, last)
+        let presents = if beta { crate::decor::statics(&key) } else { Vec::new() };
+        let decor_statics = statics.len()..statics.len() + presents.len();
+        statics.extend(presents);
         // A lightmap in a level with no volumetric lightmap (one with no build data) is refused.
         if vlm.is_none() && statics.iter().any(|s| s.lightmap.is_some()) {
             return Err(bad(&draw.stage, "a lightmap in a level with no volumetric lightmap"));
@@ -228,6 +234,11 @@ impl Renderer {
         // (a custom stage's own lights, then its shapes and snow)
         radial.extend(own_look.lights());
         self.stage_look.set(&self.gpu, &self.assets, own_look)?;
+        // (the port's own: the Christmas tree's lights, after the stage's)
+        let tree = if beta { crate::decor::lights(&key) } else { Vec::new() };
+        let decor_lights = (radial.len()..radial.len() + tree.len(), tree.iter().map(|l| l.color).collect());
+        radial.extend(tree);
+        self.decor.set(&self.gpu, &self.assets, beta.then_some(key.as_str()), decor_statics, decor_lights)?;
         eprintln!(
             "stage {key}: {} static meshes ({} lightmapped), {} directional and {} radial lights, volumetric \
              lightmap {}, atmospheric fog {}",
@@ -272,6 +283,7 @@ impl Renderer {
         self.scenery = Some(run);
         self.lightmap_scene = scene;
         self.lights = LightSet { directional, radial, sky: Some(sky), view };
+        self.show_presents();
         self.tlv.set_shadows(shadows);
         self.stage_shown = Some((key, Arc::new(data)));
         Ok(())

@@ -2,14 +2,34 @@
 //! lobby's experimental settings and the rules they turn on. English only; the beta's own text comes from the
 //! player's Game.locres. The HUD's lines are `hud::custom_text`.
 
-/// The custom lobby's start blocker of a big match (more than four players) whose enabled maps hold none of it, in
-/// the words of the build's "Too many players for selected game mode".
+/// The custom lobby's start blocker of a match whose enabled maps hold none of it (a big match's, or teams on 1 vs 1
+/// maps), in the words of the build's "Too many players for selected game mode".
 pub const BLOCKER_NO_BIG_MAP: &str = "Too many players for selected maps";
 /// The custom lobby's start blocker while every human is a spectator: a match of bots alone has nobody to play it.
 pub const BLOCKER_NO_PLAYER: &str = "At least one player must be in the match";
 
+/// The home screen's news (`widgets::promo::local_promotions`), each drawn on one of the beta's own news pages
+/// (`promo::NewsPage`): a card's title, then its page's words. The holidays' note names the Classic page's Christmas
+/// Decorations row; it is rich text, `<callout>` the beta's yellow callout style.
+pub const NEWS_HOLIDAYS_TITLE: &str = "Happy Holidays!";
+pub const NEWS_HOLIDAYS_TAG: &str = "HOLIDAY EVENT";
+pub const NEWS_HOLIDAYS_HEADLINE: &str = "HAPPY HOLIDAYS!";
+pub const NEWS_HOLIDAYS_NOTE: &str =
+    "Feeling like a grinch? Turn off the decorations in<callout>SETTINGS, UNDER CLASSIC</>";
+pub const NEWS_MODS_TITLE: &str = "Mods are supported!";
+pub const NEWS_MODS_HEADLINE: &str = "MODS ARE SUPPORTED!";
+pub const NEWS_MODS_LINE: &str = "MODS MADE FOR THE OPEN BETA WORK HERE TOO!";
+pub const NEWS_MODS_NOTE: &str = "ADD AND TURN THEM ON FROM THE LAUNCHER'S MODS PAGE";
+pub const NEWS_MODS_TILE: &str = "Mods page";
+
 /// The tag on a custom map's tile, in the place of the build's Experimental tag.
 pub const CUSTOM_TAG: &str = "CUSTOM";
+
+/// A Local Play player's keyboard on its slot's header, beside its player and team, while players play on more than
+/// one keyboard: keyboard `n` (1 and up).
+pub fn keyboard(n: usize) -> String {
+    format!("Keyboard {n}")
+}
 
 /// A shipped layout's map name by its key; the key itself for one with no name here.
 pub fn custom_map_name(key: &str) -> &str {
@@ -162,6 +182,9 @@ pub const FRAME_RATE_TOOLTIP: &str = "Set the most frames drawn per second. Disp
 pub const WEATHER_EFFECTS_LABEL: &str = "Weather Effects";
 pub const WEATHER_EFFECTS_TOOLTIP: &str = "Draw the weather picked for a stage over its matches. Off, every stage \
      is drawn as it is.";
+/// The Graphics page's Christmas Decorations row (the port's own presents, garland and lights on the stages).
+pub const DECORATIONS_LABEL: &str = "Christmas Decorations";
+pub const DECORATIONS_TOOLTIP: &str = "Show presents, garland and lights on the stages. Only you see them.";
 
 /// The name of your own record in a match without usernames (the command-line match; the oracle's harness names it
 /// so).
@@ -411,6 +434,9 @@ pub const NO_PLAYERS_ONLINE: &str = "No players are currently online";
 pub const NO_PLAYERS_AVAILABLE: &str = "NO PLAYERS AVAILABLE";
 pub const INVITE_HINT: &str = "Players can only be invited if they are online and not already in a party.";
 pub const ROOM_SETTINGS: &str = "ROOM SETTINGS";
+/// (the port's own) The tooltip of the leader's pencil for the game's name, and the title of the box it opens.
+pub const GAME_NAME: &str = "GAME NAME";
+pub const GAME_NAME_TITLE: &str = "Name your game";
 /// The custom game browser's buttons.
 pub const ENTER_ROOM_CODE: &str = "ENTER ROOM CODE";
 pub const CREATE_LOBBY: &str = "CREATE LOBBY";
@@ -581,6 +607,20 @@ pub const RAVE_FOUND: &str = "Secret found: Rave";
 pub const RAVE_FOUND_LINE: &str = "The disco ball joins the times of day. Drop the beat!";
 /// The weather picks' names, in `mvs_protocol::weather::SkyPick::ALL`'s order.
 pub const SKIES: [&str; 6] = ["Default", "Clear", "Rain", "Thunder", "Snow", "Random"];
+/// The weather pick a lobby's map thumbnail tells under the map's name: the time and the sky by their index in
+/// `TIMES` / `SKIES`, a Default part left out ("Night, Rain", "Snow"), both Random said once ("Random"); empty when
+/// both are Default.
+pub fn weather_line(time: usize, sky: usize) -> String {
+    fn part<'a>(names: &[&'a str], ix: usize) -> Option<&'a str> {
+        names.get(ix).filter(|_| ix != 0).copied()
+    }
+    let parts: Vec<&str> = [part(&TIMES, time), part(&SKIES, sky)].into_iter().flatten().collect();
+    if parts == ["Random", "Random"] {
+        return "Random".to_string();
+    }
+    parts.join(", ")
+}
+
 /// A stage's layouts on its tabs.
 pub const LAYOUT_STANDARD: &str = "Standard";
 pub const LAYOUT_1V1: &str = "1 vs 1";

@@ -41,8 +41,12 @@
 // animations, JakeHouse_Bounce / Exit and the AnimBP's Intro / Idle, are not sampled for it).
 // Deviation: the fighters' root capsule alone is tested against the boxes (the hurt shapes on the mesh are not).
 // Deviation: the begin overlaps are tested once a frame (at the spawn and in the house's tick), where the build raises
-// them inside the moves of either side; LastUpdateVelocity is the velocity of the frame; the fighters before the
-// projectiles; an Item (a thrown one is IsProjectile) and the World.actors classes are not tested.
+// them inside the moves of either side; LastUpdateVelocity is the velocity of the frame; the fighters, then the
+// projectiles, then the items; the World.actors classes are not tested.
+// Deviation: the items are tested (the build's cast to SpawnedActorParent @10535 lets an ItemActorParent through, its
+// Comp_Actor_Destructible.IsProjectile gates it @10661); the TS oracle (house.ts) tested projectiles alone.
+// Unverified: an item's root Capsule is taken upright (its pitch not applied) and as overlapping the boxes'
+// OverlapAllDynamic whatever its class's profile (Item_BatarangV2's Capsule is a 60 sphere that does).
 // Deviation: the fart clouds against the other spawned actors are not tested.
 // Deviation: the hitStunStart call marks the house dead; its EndPlay @12791 (Jake's visibility, weapons, houseActor)
 // runs at the world's end-of-frame actor sweep, not inside the broadcast.
@@ -59,6 +63,7 @@ use crate::Real;
 use crate::State;
 use crate::actors::actor_montage::{ActorAnim, MontageEvent, montage_play};
 use crate::actors::carry_run::calculate_jump_stop_time;
+use crate::actors::item::item_is_projectile;
 use crate::actors::projectile::hurt_y;
 use crate::actors::world_actor::{WorldActorState, actor_p};
 use crate::actors::{ActorClass, ActorId, ActorRef, WorldActor, WorldActorClass};
@@ -83,6 +88,7 @@ use crate::fighter::common::{actor_class_def, actor_is_projectile, latent_frames
 use crate::fighter::control::{attack_dodged, dodge_over};
 use crate::fighter::match_side::{SpawnRequest, post_vo};
 use crate::fighter::moves::{Impulse, V2, fast_fall_end, nav_jump, net_impulse, reset_jump_counts};
+use crate::fighter::traces::{TraceBody, body_info};
 use crate::fighter::{FighterId, actor_y, facing, grounded, in_air, in_hitstun, invulnerable};
 use crate::math::max;
 use crate::math::ue::{quat_rotate_vector, rotator_quaternion};
@@ -161,7 +167,7 @@ pub struct JakeHouse {
     pub fart_game_time: Real,
     /// The fighters (ids) whose root capsule overlaps a box.
     pub inside: Vec<i32>,
-    /// The projectiles overlapping a box.
+    /// The projectiles and items overlapping a box.
     pub inside_p: Vec<ActorRef>,
     /// ReflectedActors.
     pub reflected: Vec<Reflected>,
@@ -380,6 +386,88 @@ fn fart_shapes(w: &World, id: ActorId) -> Vec<WorldSphere> {
     out
 }
 
+/// A placed box's section in the play plane (depth 0): its centre and half extents (x, y), `None` where it does not
+/// reach depth 0. `local_box` turns a box about its X alone, so its X axis lies along x and the other two in (y,
+/// depth): the section spans the whole X extent and the y the (y, depth) rectangle has at depth 0.
+fn depth_section(s: &WorldSphere) -> Option<(Real, Real, Real, Real)> {
+    let b = s.bx?;
+    let d0 = s.z.unwrap_or(0.0);
+    let (vy, vd, wy, wd) = (b[4], b[5], b[7], b[8]);
+    let mut lo = Real::INFINITY;
+    let mut hi = Real::NEG_INFINITY;
+    let mut take = |y: Real| {
+        lo = crate::math::min(lo, y);
+        hi = crate::math::max(hi, y);
+    };
+    if vd == 0.0 && wd == 0.0 {
+        if d0 == 0.0 {
+            let e = vy.abs() + wy.abs();
+            take(-e);
+            take(e);
+        }
+    } else {
+        for side in [-1.0, 1.0] {
+            if wd != 0.0 {
+                let t = -(d0 + (side * vd)) / wd;
+                if t.abs() <= 1.0 {
+                    take((side * vy) + (t * wy));
+                }
+            }
+            if vd != 0.0 {
+                let v = -(d0 + (side * wd)) / vd;
+                if v.abs() <= 1.0 {
+                    take((v * vy) + (side * wy));
+                }
+            }
+        }
+    }
+    if lo > hi {
+        return None;
+    }
+    Some((s.x, s.y + ((lo + hi) / 2.0), b[0].abs(), (hi - lo) / 2.0))
+}
+
+/// Box, Box1 and Box2 as bodies of the traces (`ActorKind.bodies`): no BodyInstance saved, so the shape's
+/// OverlapAllDynamic (WorldDynamic, QueryOnly; the ledger's "JakeHouse_Actor Box / Box1 / Box2"), where `overlaps`
+/// tests them (`house_boxes`), each as its section at depth 0 extruded along the depth.
+// Deviation: a box turned in (y, depth) (Box1 and Box2, the roof, rolled 38.8 and 140.5 degrees) is its section at
+// depth 0, extruded: a query reaching the box off that plane alone (a sphere at depth 0 meeting a part of the roof
+// in front of or behind it) does not meet it here.
+fn bodies(w: &World, id: ActorId, out: &mut Vec<TraceBody>) {
+    let Some(a) = w.actors.actors.get(id) else { return };
+    if a.dead {
+        return;
+    }
+    let Some(def) = actor_class_def(w, a.owner, a.cls) else { return };
+    let (h, g) = (state(w, id), size_scale(w, id));
+    for n in [name!("Box"), name!("Box1"), name!("Box2")] {
+        let Some(c) = obj(&def.components, w.names.str(n)) else { continue };
+        let Some(info) = body_info(Some(c), Some(name!("OverlapAllDynamic"))) else { continue };
+        if !info.on || info.kind < 0 {
+            continue;
+        }
+        let Some((x, y, hx, hy)) = depth_section(&place_box(&local_box(c), h, g)) else { continue };
+        out.push(TraceBody {
+            ax: x,
+            ay: y,
+            bx: x,
+            by: y,
+            hx,
+            hy,
+            r: 0.0,
+            z: Real::NAN,
+            object_type: info.kind,
+            profile: info.profile,
+            component: n,
+            actor: Some(ActorRef::Actor(id)),
+            platform: -1,
+            blocks: info.blocks,
+            poly: None,
+            floor: None,
+        });
+    }
+}
+
 /// The fighter's root capsule (the Pawn profile against OverlapAllDynamic).
 fn over_capsule(w: &World, shapes: &[WorldSphere], f: FighterId) -> bool {
     let seg = capsule_half(w, f) - cap_radius(w, f);
@@ -403,10 +491,23 @@ fn projectile_over(w: &World, shapes: &[WorldSphere], pr: ActorRef) -> bool {
     over_sphere(shapes, p.x, p.y, p.hit_radius) || over_sphere(shapes, p.x, hurt_y(p), p.hurt_radius)
 }
 
+/// An item's root Capsule against the boxes: none while it is dead, held or its collision off.
+fn item_over(w: &World, shapes: &[WorldSphere], pr: ActorRef) -> bool {
+    let ActorRef::Item(id) = pr else { return false };
+    let Some(i) = w.actors.items.get(id) else { return false };
+    if i.dead || i.held || i.no_collision == Some(true) {
+        return false;
+    }
+    let r = i.capsule_radius();
+    let seg = max(i.capsule_half_height() - r, 0.0);
+    let e = ExtraHurt { x: i.x, y0: i.y - seg, y1: i.y + seg, r };
+    r > 0.0 && shapes.iter().any(|s| shape_over_capsule(s, &e))
+}
+
 // ---------------------------------------------------------------- the overlaps
 
-/// The begin overlaps of this frame: each fighter and projectile that touches a box now and did not at the last test,
-/// in the world's lists' order.
+/// The begin overlaps of this frame: each fighter, projectile and item that touches a box now and did not at the last
+/// test, in the world's lists' order.
 fn overlaps(w: &mut World, id: ActorId) {
     let shapes = house_boxes(w, id);
     for f in match_fighters(w) {
@@ -435,11 +536,14 @@ fn overlaps(w: &mut World, id: ActorId) {
     while i > 0 {
         i -= 1;
         let pr = state(w, id).inside_p[i];
-        let gone = match pr {
-            ActorRef::Projectile(p) => w.actors.projectiles.get(p).is_none_or(|p| p.dead),
-            _ => true,
+        let over = match pr {
+            ActorRef::Projectile(p) => {
+                w.actors.projectiles.get(p).is_some_and(|p| !p.dead) && projectile_over(w, &shapes2, pr)
+            }
+            ActorRef::Item(_) => item_over(w, &shapes2, pr),
+            _ => false,
         };
-        if gone || !projectile_over(w, &shapes2, pr) {
+        if !over {
             state_mut(w, id).inside_p.remove(i);
         }
     }
@@ -454,6 +558,19 @@ fn overlaps(w: &mut World, id: ActorId) {
             || state(w, id).inside_p.contains(&pr)
             || !projectile_over(w, &shapes2, pr)
         {
+            continue;
+        }
+        state_mut(w, id).inside_p.push(pr);
+        projectile_overlap(w, id, pr);
+    }
+    let mut k = 0;
+    while let Some(it) = w.actors.items.nth(k) {
+        k += 1;
+        if is_dead(w, id) {
+            return;
+        }
+        let pr = ActorRef::Item(it);
+        if state(w, id).inside_p.contains(&pr) || !item_over(w, &shapes2, pr) {
             continue;
         }
         state_mut(w, id).inside_p.push(pr);
@@ -597,12 +714,24 @@ fn projectile_overlap(w: &mut World, id: ActorId, pr: ActorRef) {
     {
         return;
     }
-    let ActorRef::Projectile(p) = pr else { return };
-    let Some((cls, vx, vy)) = w.actors.projectiles.get(p).map(|p| (p.cls, p.vx, p.vy)) else { return };
-    let owner = lookup_owner(w, pr);
-    if !actor_is_projectile(w, ActorRef::Fighter(owner), cls) {
-        return; // @10610-10661
-    }
+    // @10535 the cast to SpawnedActorParent (a projectile or an item), @10610-10661 IsProjectile.
+    let (vx, vy) = match pr {
+        ActorRef::Projectile(p) => {
+            let Some((cls, vx, vy)) = w.actors.projectiles.get(p).map(|p| (p.cls, p.vx, p.vy)) else { return };
+            if !actor_is_projectile(w, ActorRef::Fighter(lookup_owner(w, pr)), cls) {
+                return;
+            }
+            (vx, vy)
+        }
+        ActorRef::Item(it) => {
+            let Some((vx, vy)) = w.actors.items.get(it).map(|i| (i.vx, i.vy)) else { return };
+            if !item_is_projectile(w, it) {
+                return;
+            }
+            (vx, vy)
+        }
+        _ => return,
+    };
     // KnockBackDirectionVector (-Velocity.Y, Velocity.Z): sim (vx, vy). The owner's Comp_ReflectProjectile.
     if !reflect_projectile(w, own, pr, V2 { x: vx, y: vy }, None) {
         return;
@@ -953,6 +1082,7 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
             activate: Some(activate),
             fighter_signal: Some(fighter_signal),
             end: Some(end),
+            bodies: Some(bodies),
             ..WorldActorHooks::default()
         }),
     );

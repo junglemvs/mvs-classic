@@ -590,6 +590,9 @@ pub fn no_vulkan(e: &str) -> String {
          maker's) and start the game again."
     )
 }
+/// The box when the graphics device is lost while the game or the launcher runs (a driver update or crash, a
+/// laptop's switch of graphics card): the program closes after it.
+pub const DEVICE_LOST: &str = "The graphics card stopped responding (a driver update or crash), so MVS Classic has to close. Start it again to play.";
 
 // Updates (the launcher's lines, and why a check or a download did not finish).
 pub const CHECKING_UPDATES: &str = "Checking for updates";
@@ -729,7 +732,6 @@ pub const MODS_PENDING: &str = "Press Apply now to use your changes";
 pub const MODS_CURRENT: &str = "Applied";
 pub const MODS_NONE_ON: &str = "No mods on";
 pub const MODS_APPLYING: &str = "Applying the mods\u{2026}";
-pub const MODS_STORE_GIVEN: &str = "This launcher plays a store given to it: mods cannot be applied to it.";
 pub fn mods_failed(why: &str) -> String {
     format!("The mods could not be applied: {why}")
 }
@@ -740,6 +742,14 @@ pub fn applying(names: &[String]) -> String {
 }
 pub fn files_failed(n: usize) -> String {
     format!("{} could not be read: {OPEN_FOR_WHY}", plural(n, "file"))
+}
+/// A mod's parts that do not load, left out (a material drawn with the default one, a sub-mesh not drawn).
+pub fn parts_left_out(n: usize) -> String {
+    format!(
+        "{} could not be read and {} left out: {OPEN_FOR_WHY}",
+        plural(n, "part"),
+        if n == 1 { "is" } else { "are" }
+    )
 }
 pub fn gameplay_ignored(n: usize) -> String {
     format!("{} of gameplay ignored", plural(n, "file"))

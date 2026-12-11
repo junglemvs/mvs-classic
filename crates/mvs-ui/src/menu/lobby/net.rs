@@ -209,8 +209,9 @@ impl NetLobby {
         true
     }
 
+    /// (a spectator is not waited for: no READY button)
     pub fn has_ready_button(&self) -> bool {
-        !self.am_i_leader()
+        !self.am_i_leader() && !self.rules.is_spectator(self.my_id())
     }
 
     pub fn am_i_leader(&self) -> bool {
@@ -577,6 +578,10 @@ impl NetLobby {
     pub fn set_maps_with(&mut self, maps: &[String], weathers: &[mvs_protocol::weather::Weather]) {
         self.send(ClientMessage::LobbySetMaps { maps: maps.to_vec(), weathers: Some(weathers.to_vec()) });
     }
+    /// (the port's own) The leader's name of the game ('' clears it).
+    pub fn set_name(&mut self, name: &str) {
+        self.send(ClientMessage::LobbySetName { name: name.to_owned() });
+    }
     pub fn set_option(&mut self, key: OptionKey, value: OptionValue) {
         let key = match key {
             OptionKey::Public => "public",
@@ -635,11 +640,11 @@ impl NetLobby {
             self.out.push(OnlineCmd::Invite { to: id.to_string() });
         }
     }
-    /// `maps`: the enabled maps the match may draw from (`LobbyRules::match_maps`), sent for a big match only (the
-    /// host core draws from every enabled one otherwise).
+    /// `maps`: the enabled maps the match may draw from (`LobbyRules::match_maps`: those whose rotation holds the
+    /// match's team style, and for a big match whose stage holds it), always sent: the host core has no map data.
     pub fn start_match(&mut self, maps: Vec<String>) {
-        let maps = self.rules.is_big().then_some(maps);
-        self.send(ClientMessage::LobbyStartMatch { maps });
+        let shape = Some(self.rules.match_shape());
+        self.send(ClientMessage::LobbyStartMatch { maps: Some(maps), shape });
     }
     pub fn set_ready(&mut self, on: bool) {
         self.send(ClientMessage::LobbySetReady { on });

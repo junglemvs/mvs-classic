@@ -600,8 +600,9 @@ pub use machines::{
 };
 pub use sequences::{seq_base, seq_fade_start, seq_fire, seq_frame_start, seq_notify_tick, seq_reset, seq_states_tick};
 pub use slot_mix::{
-    blend_slots, fade_weight, graph_player_time_from_end, graph_relevant_anim_time_remaining, graph_slots, mix_slots,
-    set_sub_mesh, slot_graph_tick, slot_source_share, submesh_notify,
+    blend_slots, fade_weight, foreign_graph_new, foreign_graph_poses, foreign_graph_step, graph_player_time_from_end,
+    graph_relevant_anim_time_remaining, graph_slots, mix_slots, set_sub_mesh, slot_graph_tick, slot_source_share,
+    submesh_notify,
 };
 pub use update::{
     FALL_RATE, FollowedMove, anim_direction, anim_direction_tick, anim_fast_falling, anim_len_of, anim_set_switched,
@@ -625,7 +626,7 @@ pub fn hit_pitch(w: &World, f: FighterId) -> Option<Real> {
 /// (`put_pose` hands it back); `poseBoxes` the same.
 pub use box_pose::{
     SkelWork, StruckPose, drop_struck_poses, pose_boxes, posed_boxes, put_pose, put_skel_work, sample_boxes,
-    sampled_boxes, struck_boxes, take_pose, take_skel_work, take_struck_poses,
+    sampled_boxes, struck_boxes, struck_open, take_pose, take_skel_work, take_struck_poses,
 };
 
 // ---- the call surface of blend spaces
@@ -662,6 +663,12 @@ pub struct AnimScratch {
     pub poses: Vec<SlotPose>,
     /// The slot graph's parts (`graph_slots`): empty between two uses (its entries borrow the match data).
     pub parts: Vec<(slot_blend::SlotPart<'static>, Real)>,
+    /// The poses of a Disguise copy's slot graph (`combat::disguise` copy_pose, clone_pose); a cell because those
+    /// read the World shared.
+    pub copy_poses: std::cell::RefCell<Vec<SlotPose>>,
+    /// The parts of a second mesh's slot graph (`slot_mix::foreign_graph_poses`): empty between two uses; a cell
+    /// because it reads the World shared.
+    pub foreign_parts: std::cell::RefCell<Vec<(slot_blend::SlotPart<'static>, Real)>>,
 }
 
 /// What `activeOf` takes or gives (a plain record).

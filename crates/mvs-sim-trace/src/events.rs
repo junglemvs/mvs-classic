@@ -35,6 +35,7 @@ named_enum!(MoveFxKind, "move fx kind", [
     MoveFxKind::MarcelineWindRight => "marcelineWindRight", MoveFxKind::MarcelineWindLeft => "marcelineWindLeft",
     MoveFxKind::MarcelineWindUp => "marcelineWindUp", MoveFxKind::MarcelineWindDown => "marcelineWindDown",
     MoveFxKind::MarcelineBardZone => "marcelineBardZone",
+    MoveFxKind::WallDisable => "wallDisable",
 ]);
 named_enum!(DisguiseFxKind, "disguise fx kind", [
     DisguiseFxKind::Activate => "activate", DisguiseFxKind::Destroy => "destroy",

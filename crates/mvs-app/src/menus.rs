@@ -38,8 +38,8 @@ use crate::{Error, Result};
 /// main menu's background draws (MainMenuBackground UpdateBGForEvents); none for the background's own picture.
 // Deviation: the build's list comes from the Hydra server's calendar (empty offline, so the default Trophy Room
 // picture); the port has no calendar and lists the background the player picks with the home screen's switch,
-// Festiversus (event_002, MI_MenuBG_Event002) by default (the user's choice). Only the background follows it: the
-// event's PLAY snow strip and home screen buttons are not ported.
+// Festiversus (event_002, MI_MenuBG_Event002) by default (the user's choice). The background and the PLAY snow strip
+// follow it; the event's home screen buttons are not ported.
 pub fn active_events(menu_background: &str) -> Vec<String> {
     if menu_background == mvs_settings::MENU_BACKGROUND_OWN { Vec::new() } else { vec![menu_background.to_owned()] }
 }
@@ -155,8 +155,11 @@ struct PartnerAsk<'a> {
     partner: Option<&'a PartyMember>,
     /// The fighter the partner's own main menu shows (None: its game sent none).
     look: Option<&'a MenuFighter>,
-    /// Player3 follows the partner (the main menu's), else the nameplate alone (the pre-match's).
+    /// The main menu's placement (the nameplate on Player3 as drawn there), else the pre-match's.
     fighter: bool,
+    /// Player3 is loaded with the partner's fighter: the main menu, and the queue's pre-match until its players are
+    /// found (the face-off fills the slot from then on).
+    load: bool,
     /// BP_Banner_PM_Player2's Enable Social Menu: the click target on for the partner's account.
     click: bool,
 }
@@ -174,7 +177,7 @@ impl PartyPartner {
     // (an unanswered invitee is in the build's InvitedMembers, not JoinedMembers: the partner shows from the accept,
     // as the port's party has joined members only)
     fn frame(&mut self, screen: &mut MenuScreen, run: &mut MenuRun<'_>, r: &mut Renderer, ask: PartnerAsk<'_>) {
-        let PartnerAsk { up, partner, look, fighter, click } = ask;
+        let PartnerAsk { up, partner, look, fighter, load, click } = ask;
         // BannerMover2 at PartnerNameplate_MM until CharSelect's MoveMMToCharSelect (@19194 -> @36462) takes it to
         // PartnerNameplate_PM; the port's pre-match level runs SetupCharSelect as it opens.
         // Deviation: the click target takes the pre-match's end place at once, not MMToCharSelect's lerp to it.
@@ -195,7 +198,7 @@ impl PartyPartner {
             return;
         }
         let look = partner.and(look);
-        if fighter && (self.shown.as_ref().map(|m| &m.id) != partner.map(|m| &m.id) || self.look.as_ref() != look) {
+        if load && (self.shown.as_ref().map(|m| &m.id) != partner.map(|m| &m.id) || self.look.as_ref() != look) {
             Self::fighter(screen, r, partner.map(|_| look));
         }
         self.look = look.cloned();
@@ -306,6 +309,9 @@ pub fn menu_view(shell: &mut Shell) -> Result<MenuView> {
     let ui = shell.ui.as_ref().ok_or_else(|| Error::Match(NO_UI.into()))?;
     let mut view = MenuView::new(ui.menu.clone(), ui.text.clone(), shell.swap.size);
     view.session = std::mem::take(&mut shell.session);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    #[allow(clippy::cast_possible_truncation)] // (the clock's low bits)
+    view.manager.reseed(nanos as u64);
     give_parts(&mut view, ui);
     Ok(view)
 }
@@ -589,7 +595,7 @@ impl MenuHost {
         let gate = &mut shell.script_gate;
         let open = match &self.level {
             Level::Title(_) if gate.press || menu_gate => {
-                input.push(MenuInput::Key { key: "Enter", down: true, repeat: false, player: 0 });
+                input.push(MenuInput::Key { key: "Enter", down: true, repeat: false, player: 0, keyboard: 0 });
                 false
             }
             Level::Title(_) => {
@@ -620,8 +626,16 @@ impl MenuHost {
         }
         let n = s.player.frame();
         let fed = s.feed();
+        // (the port's own) a key of a keyboard past 0 goes to its player as the window's does (`pause::key_player`);
+        // keyboard 0's keep player 0, as in every script before it
+        let pads = shell.devices.pads_mut().state;
+        let first = shell.devices.main_pad().map_or(-1, |i| i as i64);
         for fed in fed {
             match fed {
+                Fed::Input(MenuInput::Key { key, down, repeat, keyboard, .. }) if keyboard > 0 => {
+                    let player = crate::pause::key_player(&pads, first, keyboard, down && !repeat);
+                    input.extend(player.map(|player| MenuInput::Key { key, down, repeat, player, keyboard }));
+                }
                 Fed::Input(i) => input.push(i),
                 Fed::Pad(p) => s.pad = Some(MenuPad { axes: p.axes, buttons: p.buttons }),
             }
@@ -808,15 +822,16 @@ impl MenuHost {
                     h.borrow_mut().set_menu_fighter(self.partner.own.clone());
                 }
                 let look = online.as_ref().and_then(|h| h.borrow().party_partner_fighter().cloned());
-                let (up, partner, fighter, click) = match &mut self.level {
+                let (up, partner, fighter, load, click) = match &mut self.level {
                     Level::Menu => {
                         let partner = online.as_ref().and_then(|h| h.borrow().party_partner().cloned());
                         let on = partner.is_some();
-                        (!self.scene_failed && at == MenuLevel::MainMenu, partner, true, on)
+                        (!self.scene_failed && at == MenuLevel::MainMenu, partner, true, true, on)
                     }
-                    // Deviation: the build's queue pre-match is the main menu's PreMatch level going on (Player3's
-                    // HarleyWithJacket stays); the port opens the level again and shows the nameplate and the click
-                    // target alone on it (Player3 is the screen's own preview slot).
+                    // Deviation: the build's queue pre-match is the main menu's PreMatch level going on (Player3 stays
+                    // and MMToCharSelect slides it to its fighter select place, PreMatch @26889); the port opens the
+                    // level again, which lets the previews go, and loads Player3 with the partner again until the
+                    // players are found (its light beam and sound play again; PreviewIdle, not HomescreenIdle).
                     Level::PreMatch(p) if at == MenuLevel::PreMatch => {
                         let party = self.screen.view.session.online.party.clone();
                         // (the level's PlayTransition of the frame, before the party's change of it)
@@ -826,11 +841,12 @@ impl MenuHost {
                             }
                         }
                         let partner = p.screen.partner(&mut self.screen, party.as_ref());
-                        (true, partner, false, p.screen.partner_click_on())
+                        let load = p.screen.queue_before_found(&mut self.screen);
+                        (true, partner, false, load, p.screen.partner_click_on())
                     }
-                    _ => (false, None, false, false),
+                    _ => (false, None, false, false, false),
                 };
-                let ask = PartnerAsk { up, partner: partner.as_ref(), look: look.as_ref(), fighter, click };
+                let ask = PartnerAsk { up, partner: partner.as_ref(), look: look.as_ref(), fighter, load, click };
                 self.partner.frame(&mut self.screen, &mut run, r, ask);
             }
             perf.section("menu", ms_since(t_screen));
@@ -1258,6 +1274,7 @@ fn device_kind(d: mvs_ui::menu::local_play_match::Device) -> crate::input::Devic
         Device::Kbm => DeviceKind::Kbm,
         Device::KbmPad0 => DeviceKind::KbmPad0,
         Device::Pad(p) => DeviceKind::Pad(p),
+        Device::Keyboard(k) => DeviceKind::Keyboard(k),
     }
 }
 
@@ -1478,7 +1495,9 @@ fn online_before(shell: &mut Shell, view: &mut MenuView) {
     {
         let compat = crate::online::glue::compat_id(store.manifest());
         crate::self_check::begin(&mut h, store.dir(), &compat);
-        h.set_compat(compat);
+        let (gameplay, cosmetic) = crate::online::glue::mod_ids(store);
+        let _ = mvs_protocol::mods::COSMETIC_ID.set(cosmetic);
+        h.set_compat(compat + &gameplay);
     }
     crate::self_check::poll(&mut h);
     crate::online::link::poll(&mut h, &shell.data);
@@ -1581,8 +1600,9 @@ pub fn hand_link_join(h: &mut crate::online::hub::OnlineHub, held: bool, session
 }
 
 /// The pre-match screen of the online pre-match the hub holds (a queue
-/// set's rematch, else an online lobby's start). A pre-match that is not a queue set's rematch empties the set's games
-/// (UI_PreMatch @13647-13730: bIsRematch false clears EOGDataCache). None: no pre-match is pending.
+/// set's rematch or (the port's own) a lobby set's, else an online lobby's start). A pre-match that is not a rematch
+/// empties the set's games (UI_PreMatch @13647-13730: bIsRematch false clears EOGDataCache). None: no pre-match is
+/// pending.
 pub fn online_pre_match(
     h: &crate::online::hub::OnlineHub,
     name: &str,
@@ -1590,12 +1610,12 @@ pub fn online_pre_match(
 ) -> Option<PreMatchStart> {
     use mvs_protocol::online::PmKind;
     let b = h.pending_pre_match()?;
-    let rematch = b.kind == PmKind::Queue && b.rematch.is_some();
+    let rematch = b.rematch.is_some();
     if !rematch {
         session.eog.cache.clear();
     }
-    // (a queue set's rematch: DetermineScore over the set's games)
-    let set_score = (rematch && !session.eog.cache.is_empty()).then(|| {
+    // (a queue set's rematch: DetermineScore over the set's games; a lobby's has no set score)
+    let set_score = (rematch && b.kind == PmKind::Queue && !session.eog.cache.is_empty()).then(|| {
         let (y, t) = session.eog.set_scores();
         (y.unsigned_abs(), t.unsigned_abs())
     });

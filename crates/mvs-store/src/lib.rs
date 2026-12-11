@@ -113,6 +113,7 @@ struct Inner {
     manifest: Manifest,
     /// The opt-in custom character layer laid over the base (below visual mods): its folder and manifest.
     chars: Option<(PathBuf, chars_layer::CharsManifest)>,
+    arya_off: bool,
     skins: Vec<(PathBuf, skin_mod::SkinMod)>,
     /// The mod layer laid over the base: its folder and manifest.
     layer: Option<(PathBuf, layer::LayerManifest)>,
@@ -145,7 +146,11 @@ impl Store {
                 format!("format {} (this reader reads {STORE_FORMAT})", manifest.format),
             ));
         }
-        let chars = chars_layer::open_chars(&dir, &manifest);
+        // (mods) a gameplay mod switched off in the mods window is not mounted; read once, so a switch takes effect
+        // at the next start and the data and the online id stay one
+        let chars = chars_layer::open_chars(&dir, &manifest)
+            .filter(|(_, m)| !m.keys().all(|key| gameplay_off(&dir, key)));
+        let arya_off = gameplay_off(&dir, ARYA_PERKS_KEY);
         let layer = layer::open_layer(&dir, &manifest);
         let skins = skin_mod::open(&dir, &manifest);
         Ok(Store {
@@ -153,6 +158,7 @@ impl Store {
                 dir,
                 manifest,
                 chars,
+                arya_off,
                 skins,
                 layer,
                 packs: Cache::new(),
@@ -168,6 +174,11 @@ impl Store {
 
     pub fn manifest(&self) -> &Manifest {
         &self.inner.manifest
+    }
+
+    /// Arya's extra perks were switched off when the store opened.
+    pub fn arya_perks_off(&self) -> bool {
+        self.inner.arya_off
     }
 
     /// The opt-in custom character layer laid over this store, if any.
@@ -204,6 +215,7 @@ impl Store {
                 manifest: self.inner.manifest.clone(),
                 chars: None,
                 skins: Vec::new(),
+                arya_off: self.inner.arya_off,
                 layer: None,
                 packs: Cache::new(),
                 cache: Cache::new(),
@@ -679,4 +691,18 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// The key of Arya's extra perks among the switchable gameplay mods (a custom character's is its roster key).
+pub const ARYA_PERKS_KEY: &str = "arya-perks";
+
+/// A gameplay mod of the data folder that holds the store `store_dir` is switched off: its own switch
+/// (`mods/<key>.off`), or all mods are (`mods.json`).
+pub fn gameplay_off(store_dir: &Path, key: &str) -> bool {
+    let Some(data) = store_dir.parent() else { return false };
+    data.join("mods").join(format!("{key}.off")).exists()
+        || std::fs::read_to_string(data.join("mods.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .is_some_and(|v| v["use_mods"] == false)
 }

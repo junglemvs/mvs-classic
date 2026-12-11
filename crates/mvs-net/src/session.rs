@@ -35,7 +35,7 @@ use mvs_sim::snapshot::SnapshotRing;
 use mvs_sim::{Event, InputState, World};
 
 use crate::codec::{decode, encode, same_input};
-use crate::events::{EventLog, undo};
+use crate::events::{EventLog, Shown, confirmed_only, hit_one_shot, hits_waiting, ring_out_waiting};
 
 /// Predicted ticks beyond the confirmed line; the peer waits at the limit. The referee rules a tick within DEADLINE
 /// ticks, so the limit is reached only when this peer's own way to and from the referee is the late one.
@@ -174,12 +174,16 @@ pub struct Desync {
     pub theirs: u32,
 }
 
-/// `Session.stats`. steps: the World's ticks run in all (confirmed, simulated again and predicted); late: rulings for
-/// a tick the shown line had already run on a guess; stalls: frames this peer did not step because its own rulings were
+/// `Session.stats`. steps: the World's ticks run in all (confirmed, simulated again and predicted); late: rulings for a
+/// tick the shown line had already run on a guess; stalls: frames this peer did not step because its own rulings were
 /// late (the prediction limit); skips: frames left out because this peer ran ahead of the referee's clock; extra:
 /// frames that ran a second tick because it ran behind; catchups / jumped: jumps to the referee's clock and the ticks
 /// they ran beyond the frame's own; missed: the times an input this peer sent came back substituted and the delay was
 /// raised for it; substituted: by slot, the ticks ruled without an input; the ms are the time spent, by part.
+/// hits_taken_back: hit one-shots (`events::hit_one_shot`, but the camera shake, which names no side) shown for a tick
+/// whose confirmed run lacked them; hits_late / hits_late_ticks: hit one-shots first shown for a tick behind the shown
+/// line (one that waited for its confirmation, `events::hits_waiting`, or one a guess had missed), and the ticks they
+/// came late by, summed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stats {
     pub rollbacks: u64,
@@ -193,6 +197,9 @@ pub struct Stats {
     pub steps: u64,
     pub late: u64,
     pub missed: u64,
+    pub hits_taken_back: u64,
+    pub hits_late: u64,
+    pub hits_late_ticks: u64,
     pub ms_restore: f64,
     pub ms_confirm: f64,
     pub ms_save: f64,
@@ -203,8 +210,8 @@ pub struct Stats {
 /// What one frame of [`Session::advance`] gives back.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Advance {
-    /// The events to show: the fresh ones of every tick the frame ran, and the undoing of those a wrong prediction
-    /// showed (`events::undo`).
+    /// The events to show: the undoing of those a wrong prediction showed (`events::undo`), then the fresh ones of
+    /// every tick the frame ran (`events::Shown`).
     pub events: Vec<Event>,
     /// The shown line may not run further ahead of the confirmed one (the referee's rulings reach this peer too late).
     pub stalled: bool,
@@ -235,11 +242,6 @@ struct ClockSample {
     at: f64,
     rtt: f64,
     offset: f64,
-}
-
-/// Events of a wrong prediction that cannot be taken back: shown only once their tick is confirmed.
-fn confirmed_only(e: &Event) -> bool {
-    matches!(e, Event::MatchOver { .. } | Event::MatchEnd { .. })
 }
 
 /// The u64 state hash as the wire's u32 (its two halves folded).
@@ -329,7 +331,8 @@ pub struct Session {
     /// By tick of the predicted line, as `stepped`: the events it ran with (kept only for `on_confirmed_events`).
     stepped_events: Vec<Vec<Event>>,
     ring_mask: u32,
-    /// The events a predicted tick held back until it is confirmed (`confirmed_only`: its whole list), by tick.
+    /// The events of a predicted tick some of which wait until it is confirmed (`confirmed_only`, `hits_waiting`,
+    /// `ring_out_waiting`): its whole list, by tick.
     held_back: BTreeMap<u32, Vec<Event>>,
     /// 0: never kept (a bot thinks on the confirmed state before each tick).
     keep_behind: u32,
@@ -755,7 +758,7 @@ impl Session {
             return self.advance_watch(w, bots, now);
         }
         let me = self.local;
-        let mut out = Vec::new();
+        let mut out = Shown::default();
         // the referee has ruled every human slot up to here
         let all = (0..self.cfg.slots.len()).filter(|&s| self.human(s)).map(|s| self.avail(s)).min().unwrap_or(NEVER);
         // The referee's clock (CATCHUP): far behind it (the game stood still, the way did), up to it in this one frame;
@@ -999,7 +1002,7 @@ impl Session {
         self.simulated = target;
         self.frame = target;
         self.send_inputs(now);
-        Advance { events: out, stalled, skipped: skip, caught, catching_up: false }
+        Advance { events: out.into_events(), stalled, skipped: skip, caught, catching_up: false }
     }
 
     /// A watcher's frame ([`WATCH_DELAY`]): the World on the confirmed line alone, its goal the referee's tick less
@@ -1010,7 +1013,7 @@ impl Session {
     /// (a watcher that joined a match under way runs it from tick 0 so).
     /// Deviation: the port's own spectating.
     fn advance_watch(&mut self, w: &mut World, bots: &mut [Option<BtBot>], now: f64) -> Advance {
-        let mut out = Vec::new();
+        let mut out = Shown::default();
         let all = (0..self.cfg.slots.len()).filter(|&s| self.human(s)).map(|s| self.avail(s)).min().unwrap_or(NEVER);
         let frame = i64::from(self.frame);
         let goal = self.referee_tick(now).map(|sv| sv - f64::from(DEADLINE + WATCH_DELAY));
@@ -1107,7 +1110,7 @@ impl Session {
             }
         }
         self.outbox.push(WatchAck { watcher: self.cfg.watcher, acks }.bytes(self.cfg.slots.len()));
-        Advance { events: out, stalled, skipped: skip, caught, catching_up }
+        Advance { events: out.into_events(), stalled, skipped: skip, caught, catching_up }
     }
 
     /// Whether this is a watcher's session (no local slot: [`WATCH_DELAY`]).
@@ -1147,25 +1150,54 @@ impl Session {
         self.kept_over |= over;
     }
 
+    /// Whether fighter `fid`'s input on a predicted tick is a guess: a remote player's, or a bot's (held from its
+    /// last ruled input until the tick is ruled).
+    fn remote(&self, w: &World, fid: mvs_sim::events::Fid) -> bool {
+        w.players
+            .iter()
+            .position(|&f| w.fighter(f).id == fid)
+            .is_some_and(|s| self.cfg.slots.get(s).is_some_and(|k| *k != SlotKind::Local))
+    }
+
     /// The events of tick `tick` to show: `held` its whole list held back before, else the World's buffer (emptied).
-    fn show(&mut self, w: &mut World, out: &mut Vec<Event>, tick: u32, fin: bool, held: Option<Vec<Event>>) {
+    /// On a predicted tick (`fin` false) the `confirmed_only` ones, the hit one-shots of a guessed fighter
+    /// (`events::hits_waiting`) and a ring-out's (`events::ring_out_waiting`) wait for its confirmation: the tick's
+    /// whole list is held back, and the confirmed run's list is shown again then (the ones that waited come as fresh,
+    /// those it lacks never show).
+    fn show(&mut self, w: &mut World, out: &mut Shown, tick: u32, fin: bool, held: Option<Vec<Event>>) {
         let from_world = held.is_none();
         let all = held.unwrap_or_else(|| std::mem::take(&mut w.events));
-        let mut kept = None;
-        if !fin && all.iter().any(confirmed_only) {
-            kept = Some(all.iter().filter(|e| !confirmed_only(e)).cloned().collect::<Vec<_>>());
-            self.held_back.insert(tick, all.clone());
-        }
-        let events = kept.as_deref().unwrap_or(&all);
+        let (hits, rings) = if fin {
+            (None, None)
+        } else {
+            let any = self.cfg.slots.iter().any(|k| *k != SlotKind::Local);
+            (hits_waiting(&all, |fid| self.remote(w, fid), any), ring_out_waiting(&all, any))
+        };
         if fin
             && self.game_end.is_none()
-            && events.iter().any(|e| matches!(e, Event::MatchEnd { phase: EndPhase::GameEnd, .. }))
+            && all.iter().any(|e| matches!(e, Event::MatchEnd { phase: EndPhase::GameEnd, .. }))
         {
             self.game_end = Some(tick);
         }
-        let taken = self.log.take(tick, events);
-        out.extend(taken.gone.iter().filter_map(undo));
-        out.extend(taken.fresh);
+        let taken = self.log.take(tick, &all, |i| {
+            !fin && (confirmed_only(&all[i])
+                || hits.as_ref().is_some_and(|h| h[i])
+                || rings.as_ref().is_some_and(|r| r[i]))
+        });
+        if taken.waiting {
+            self.held_back.insert(tick, all.clone());
+        }
+        if !self.watch {
+            // (the camera shake names no side and is left out: a move's own would count as a hit's)
+            let sided = |e: &&Event| hit_one_shot(e).is_some_and(|s| s.victim.is_some());
+            self.stats.hits_taken_back += taken.gone.iter().filter(sided).count() as u64;
+            if tick < self.frame {
+                let late = taken.fresh.iter().filter(sided).count() as u64;
+                self.stats.hits_late += late;
+                self.stats.hits_late_ticks += late * u64::from(self.frame - tick);
+            }
+        }
+        out.add(taken);
         if from_world {
             // (the World's buffer back, empty, with its room)
             let mut all = all;

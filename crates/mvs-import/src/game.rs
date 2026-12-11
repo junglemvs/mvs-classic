@@ -51,9 +51,12 @@ const fn fold(versions: &[u64]) -> u64 {
 
 /// The native gamedata bind's own version (`kinds/gamedata`). Raised on any change to what a gamedata bind writes:
 /// the kind's version holds it, so a player's store rebuilds the kind and two players of one build hold the same data.
-/// 13: the sub-mesh notifies' clips and meshes in the paths, a skin's mesh paths moved to the fighter kind's looks
-/// (12: Jake_S01's intro from Pawn_Jake's graph, skin.rs PAWN_INTROS, with its clip).
-pub const GAMEDATA_BIND_VERSION: u64 = 13;
+/// 16: the 2D flag is the member each pawn's BPI_Use2DHitboxes returns (Pawn_Finn's Use2D_Hitboxes; fighter/use_2d.rs)
+/// (15: every hit capsule but the 2D ones kept as a capsule (its two ends a frame; boxes/shapes.rs);
+/// 14: a Use 2D Hitboxes pawn's detectors its notifies' bare tags reach (a Disguise's clones; boxes/index.rs);
+/// 13: the sub-mesh notifies' clips and meshes in the paths, a skin's mesh paths moved to the fighter kind's looks;
+/// 12: Jake_S01's intro from Pawn_Jake's graph, skin.rs PAWN_INTROS, with its clip).
+pub const GAMEDATA_BIND_VERSION: u64 = 16;
 
 /// The `gamedata` kind's version: the fold of the bind's version and those of the kinds whose code the bind runs
 /// in-process (the object reads, the mesh, skeleton, animation (the box frames' build), config, lighting and text
@@ -105,8 +108,9 @@ pub fn stage_items_path() -> String {
 
 /// The material entry's layout, the one mvs-material reads.
 pub const MATERIAL_FORMAT_VERSION: u64 = mvs_material::MATERIAL_FORMAT_VERSION as u64;
-/// The material bind's own version (4: the menuscene kind names DrawRefs).
-pub const MATERIAL_BIND_VERSION: u64 = 4;
+/// The material bind's own version (4: the menuscene kind names DrawRefs; 5: a material with no valid shader map
+/// binds the default material).
+pub const MATERIAL_BIND_VERSION: u64 = 5;
 /// The `material` kind's version: its layout's, its bind's and those of what it reads.
 pub const MATERIAL_KIND_VERSION: u64 = MATERIAL_FORMAT_VERSION * 1_000_000_000_000
     + MATERIAL_BIND_VERSION * 1_000_000_000
@@ -216,8 +220,9 @@ pub fn scenery_entry_path(key: &str) -> String {
 /// The particles bind's own version (9, plus one: the tutorial
 /// Meeseeks' PS_MeeseeksDestroyed and PS_JetPackFlame_Looping; plus one: B2's effects (Stripe's saw and boombox
 /// decals, Comp_State_Manager's PS_Buff_Haste_Speed, Knockout Bounce's PS_BatmanBombExplosion, the arcade
-/// bosses' PS_RageEyes, Morty's scrub shield's three Plumbus systems).
-pub const PARTICLES_BIND_VERSION: u64 = 11;
+/// bosses' PS_RageEyes, Morty's scrub shield's three Plumbus systems; plus one: Gizmo's car overheat explosion
+/// PS_C023A_CarOverheat and Reindog's double jump PS_DoubleJump).
+pub const PARTICLES_BIND_VERSION: u64 = 12;
 /// The `particles` kind's version: the bind's, those its banner probe's verdicts (`bannersprite` / `bannerlocal`)
 /// rest on (DRAWMAT_BIND_VERSION, the banner kind's `d`; the shadermap kind's maps and the shader kind's code whose
 /// custom stencil reads it decodes, as the menuscene kind's), and the mesh and object kinds'. Its change from
@@ -269,8 +274,8 @@ pub fn system_name(p: &str) -> &str {
 
 /// The ui bind's own version (27, plus one: the textures' `filter`; plus one: the menu
 /// bundle's UI_LAB_Hotkeys; plus one: UI_SocialContextMenu; plus one: no UI_ConnectionState; plus one: the
-/// spectator lobby widgets).
-pub const UI_BIND_VERSION: u64 = 32;
+/// spectator lobby widgets; plus one: the Festiversus promotion).
+pub const UI_BIND_VERSION: u64 = 33;
 /// The `ui` kind's version: the bind's and the object kind's.
 pub const UI_KIND_VERSION: u64 = UI_BIND_VERSION * 1000 + OBJECT;
 /// The ui kind's entries: the HUD's widget bundle, the menus' and the loading screen.
@@ -286,8 +291,9 @@ pub fn ui_entry_path(entry: &str) -> String {
 
 /// The fighter bind's own version (12, plus one: the entry's `blendSpaces`,
 /// plus one: the SM_JetBoot actor row; plus one: the TLM_Surface* slots named, the bubble and C017 podium rows;
-/// plus one: the sub-mesh notifies' actor rows, the skins' `looks`).
-pub const FIGHTER_BIND_VERSION: u64 = 16;
+/// plus one: the sub-mesh notifies' actor rows, the skins' `looks`; plus one: the reads recorded per fighter, not
+/// every CharacterData through PGI_GlobalData).
+pub const FIGHTER_BIND_VERSION: u64 = 17;
 /// The `fighter` kind's version: the bind's and those of the mesh, text and object kinds.
 pub const FIGHTER_KIND_VERSION: u64 =
     FIGHTER_BIND_VERSION * 1_000_000_000 + MESH_KIND_VERSION * 1_000_000 + TEXT_KIND_VERSION * 1000 + OBJECT;
@@ -390,8 +396,9 @@ pub const LITERALS_KIND_VERSION: u64 = 1;
 /// The menuscene bind's version (3: materials as DrawRefs, the skins
 /// from the gamedata kind; 4: a preview entry holds its skin's HomescreenIdle, the MainMenu entry no character; 5: the
 /// MainMenu entry holds MainMenuBackground's Event Lookup Table; 6: the PreMatch entry holds the previews'
-/// BlobShadowCenter, the podium's lights their LightGuid; 7: the Podium entry holds the previews' BlobShadowCenter).
-pub const MENUSCENE_BIND_VERSION: u64 = 7;
+/// BlobShadowCenter, the podium's lights their LightGuid; 7: the Podium entry holds the previews' BlobShadowCenter; 8: a
+/// preview entry with no PreviewIdle or HomescreenIdle holds its AnimClass's base clip).
+pub const MENUSCENE_BIND_VERSION: u64 = 8;
 
 /// The menuscene kind's versioned folder; its entries' names below it are
 /// `mvs_material::menuscene` level_suffix and preview_suffix.
@@ -515,7 +522,7 @@ mod tests {
     #[test]
     fn versions_and_paths() {
         // the earlier store's versions and paths
-        assert_eq!(MATERIAL_KIND_VERSION, 1_004_002_001_011);
+        assert_eq!(MATERIAL_KIND_VERSION, 1_005_002_001_011);
         assert_eq!(SKY_KIND_VERSION, 3_013_001_004_011);
         assert_eq!(STAGELIGHT_KIND_VERSION, 1_013_001_011);
         assert_eq!(ATMOSPHERE_KIND_VERSION, 2_002_001_011);
@@ -531,23 +538,23 @@ mod tests {
         );
         assert_eq!(exported(&scenery_entry_path("M011")), "/Scenery/b8d15s13o11l1m2/M011.M011");
         assert_eq!(SCENERY_KIND_VERSION, 8_015_013_011);
-        assert_eq!(PARTICLES_KIND_VERSION, 11_015_002_001_002_011);
-        assert_eq!(UI_KIND_VERSION, 32_011);
-        assert_eq!(FIGHTER_KIND_VERSION, 16_002_001_011);
-        assert_eq!(MENUSCENE.1, 7_015_002_001_011);
-        assert_eq!(menuscene_dir(), "/MenuScene/b7d15s2h1o11");
+        assert_eq!(PARTICLES_KIND_VERSION, 12_015_002_001_002_011);
+        assert_eq!(UI_KIND_VERSION, 33_011);
+        assert_eq!(FIGHTER_KIND_VERSION, 17_002_001_011);
+        assert_eq!(MENUSCENE.1, 8_015_002_001_011);
+        assert_eq!(menuscene_dir(), "/MenuScene/b8d15s2h1o11");
         assert_eq!(banner_kind_version(), BANNER.1);
-        assert_eq!(banner_dir(), "/Banner/b1d15s2h1p11o11m2");
+        assert_eq!(banner_dir(), "/Banner/b1d15s2h1p12o11m2");
         let sys = "/Game/Panda_Main/VFX/P_Hit.P_Hit";
-        assert_eq!(particles_path(sys), "/Particles/b11o11m2/Game/Panda_Main/VFX/P_Hit.P_Hit");
+        assert_eq!(particles_path(sys), "/Particles/b12o11m2/Game/Panda_Main/VFX/P_Hit.P_Hit");
         assert_eq!(particles_system(&particles_path(sys)), Some(sys));
         assert_eq!(particles_system(&particles_index_path()), None);
-        assert_eq!(particles_index_path(), "/Particles/b11o11m2/Index.Owners");
+        assert_eq!(particles_index_path(), "/Particles/b12o11m2/Index.Owners");
         assert_eq!(system_name("/Game/A/P_X.P_X:Sub"), "P_X");
         assert_eq!(package_of("/Game/A/P_X"), "/Game/A/P_X");
-        assert_eq!(exported(&ui_entry_path("menu")), "/Ui/b32o11t1i1/menu.menu");
-        assert_eq!(exported(&fighter_entry_path("arya")), "/Fighter/b16m2o11t1/en/arya.arya");
-        assert_eq!(banner_index_path(), "/Banner/b1d15s2h1p11o11m2/Index.Banners");
+        assert_eq!(exported(&ui_entry_path("menu")), "/Ui/b33o11t1i1/menu.menu");
+        assert_eq!(exported(&fighter_entry_path("arya")), "/Fighter/b17m2o11t1/en/arya.arya");
+        assert_eq!(banner_index_path(), "/Banner/b1d15s2h1p12o11m2/Index.Banners");
         assert_eq!(sky_levels(["A/a", "B/b", "A/a"]), ["A/a", "B/b", PODIUM_SKY_LEVEL]);
         assert_eq!(sky_levels([PODIUM_SKY_LEVEL, "A/a"]), [PODIUM_SKY_LEVEL, "A/a"]);
     }

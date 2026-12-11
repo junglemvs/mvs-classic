@@ -3,7 +3,8 @@
 //!
 //! The window's rows (mode, resolution, display) show when the program has a window to give (`MenuSink::displays`);
 //! Resolution Scale and Anti-aliasing (at once: the app diffs `Settings` each frame), Texture Quality (the level's
-//! anisotropy), Character Occlusion (the next match), Show Framerate and the port's own Weather Effects (at once).
+//! anisotropy), Character Occlusion (the next match) and Show Framerate (at once). The port's own Weather Effects
+//! and Christmas Decorations are on the Classic page (`preferences_classic.rs`).
 // Deviation: the rows the port cannot honour are not shown (Vertical Sync, One Frame Thread Lag, Quality Presets,
 // Material, Visual FX and Shadow Quality, Constrain Mouse Cursor, Autodetect), nor a section header whose rows are
 // all gone; the exclusive full screen is not a window-mode item (platform.rs set_window_mode).
@@ -27,16 +28,19 @@ use crate::slate::{Margin, Vis, WidgetId};
 use mvs_settings::WindowMode;
 
 /// The rows that are not shown (GRAPHICS_UNUSED).
-const UNUSED: [&str; 8] = [
+const UNUSED: [&str; 7] = [
     "UI_ToggleVerticalSync",
     "UI_ToggleOneFrameThreadLag",
     "DropdownQualityPresets",
     "DropdownMaterialQuality",
     "DropdownVisualFXQuality",
     "DropdownShadowQuality",
-    "UI_ToggleLockMouseToViewport",
     "AutodetectGraphicsSettingsButton",
 ];
+/// Constrain Mouse Cursor to Viewport.
+// Deviation: shown in windowed fullscreen only, and the lock holds there only (the port's own choice); the build
+// shows the row on PC in every mode (U@12482) and locks in every mode.
+const LOCK_ROW: &str = "UI_ToggleLockMouseToViewport";
 /// The window's rows: collapsed where the program has no window to give.
 const DISPLAY_ROWS: [&str; 3] = ["DropdownWindowMode", "DropDownResolution", "DropdownDisplayMonitor"];
 /// The headers by section, top to bottom, each with its rows.
@@ -100,7 +104,7 @@ const H_OCCLUSION: u32 = 7;
 const H_FPS: u32 = 8;
 const H_FRAME_RATE: u32 = 9;
 const H_SCROLL: u32 = 10;
-const H_WEATHER: u32 = 11;
+const H_LOCK: u32 = 12;
 
 /// A drop menu item (a UI_ButtonParams: label and id).
 fn item(label: &str, id: &str) -> Value {
@@ -118,8 +122,6 @@ pub struct PreferencesGraphics {
     window: Option<WindowInfo>,
     displays: Vec<DisplayInfo>,
     frame_rate: Option<WidgetId>,
-    /// The port's own Weather Effects row.
-    weather: Option<WidgetId>,
 }
 
 impl PreferencesGraphics {
@@ -139,6 +141,12 @@ impl PreferencesGraphics {
     fn toggle<R>(cx: &mut Cx<'_>, name: &str, f: impl FnOnce(&mut ToggleSwitch, &mut Cx<'_>) -> R) -> Option<R> {
         let w = find(cx, name);
         cx.visit::<ToggleSwitch, _>(w, f)
+    }
+
+    /// The lock row shows in windowed fullscreen only.
+    fn show_lock_row(cx: &mut Cx<'_>, mode: WindowMode) {
+        let w = find(cx, LOCK_ROW);
+        wd(cx, w).vis = if mode == WindowMode::WindowedFullscreen { Vis::Visible } else { Vis::Collapsed };
     }
 
     fn set_items(cx: &mut Cx<'_>, name: &str, items: Vec<Value>) {
@@ -163,9 +171,6 @@ impl PreferencesGraphics {
         }
         if let Some(f) = self.frame_rate {
             list.extend(cx.visit::<DropMenu, _>(f, |_, cx| DropMenu::interactors(cx)).unwrap_or_default());
-        }
-        if let Some(w) = self.weather {
-            list.push(cx.view.tree().find_in(w, "UI_Interactor"));
         }
         list
     }
@@ -234,6 +239,7 @@ impl PreferencesGraphics {
             let r = find(cx, "DropDownResolution");
             wd(cx, r).vis = Vis::Collapsed;
         }
+        Self::show_lock_row(cx, w.mode);
     }
 
     /// B @12690: each display's name, " (Primary)" after the primary's, id its index.
@@ -316,40 +322,6 @@ impl PreferencesGraphics {
         self.frame_rate = Some(w);
     }
 
-    /// The Weather Effects row: a UI_ToggleSwitchRework under Show Framerate, its props and slot that row's but for
-    /// its label and tooltip.
-    // Deviation: the row and its text are the port's own (the build has no weather).
-    fn add_weather_row(&mut self, cx: &mut Cx<'_>) {
-        let like = find(cx, "UI_ToggleFramerate");
-        let w = MenuView::create(cx, "UI_ToggleSwitchRework");
-        let props = cx.view.tree().props(like).clone();
-        if let Value::Object(m) = props {
-            for (k, v) in m {
-                cx.view.tree_mut().set_prop(w, &k, v);
-            }
-        }
-        let t = cx.view.tree_mut();
-        t.set_prop(w, "LabelText", json!({ "CultureInvariantString": custom_text::WEATHER_EFFECTS_LABEL }));
-        t.set_prop(w, "Tooltip", json!({ "CultureInvariantString": custom_text::WEATHER_EFFECTS_TOOLTIP }));
-        let (pad, h, v, fill) = {
-            let l = cx.view.tree().widget(like);
-            (l.pad, l.h_align, l.v_align, l.fill)
-        };
-        let x = wd(cx, w);
-        x.name = "UI_ToggleWeatherEffects".to_string();
-        x.pad = pad;
-        x.h_align = h;
-        x.v_align = v;
-        x.fill = fill;
-        if let Some(parent) = cx.view.tree().widget(like).parent {
-            let idx = cx.view.tree().widget(parent).children.iter().position(|&c| c == like);
-            MenuView::add_child(cx, parent, w, idx.map(|i| i + 1));
-        }
-        let me = cx.w;
-        cx.visit::<ToggleSwitch, _>(w, |t, _| t.on_toggle_changed.add(Handler { owner: me, id: H_WEATHER }));
-        self.weather = Some(w);
-    }
-
     /// SetupScrolling @35538.
     fn setup_scrolling(&mut self, cx: &mut Cx<'_>) {
         let sb = Self::scrollbox(cx);
@@ -381,10 +353,9 @@ impl PreferencesGraphics {
         // @11866 Character Occlusion shows the inverse of the preference; @12297 ui-showFPS
         Self::toggle(cx, "UI_ToggleCharacterOcclusion", |t, cx| t.set_on(cx, !g.skip_character_occlusion_sorting));
         Self::toggle(cx, "UI_ToggleFramerate", |t, cx| t.set_on(cx, g.show_fps));
-        if let Some(w) = self.weather {
-            let on = cx.prefs.weather.effects;
-            cx.visit::<ToggleSwitch, _>(w, |t, cx| t.set_on(cx, on));
-        }
+        // @12206 Get-Input-LockMouseToViewport (player 0's)
+        let lock = cx.prefs.input.players[0].lock_mouse_to_viewport;
+        Self::toggle(cx, LOCK_ROW, |t, cx| t.set_on(cx, lock));
         self.initialized = true;
     }
 
@@ -412,6 +383,7 @@ impl PreferencesGraphics {
         } else {
             wd(cx, row).vis = Vis::Collapsed;
         }
+        Self::show_lock_row(cx, mode);
         self.changed(cx);
     }
 
@@ -456,7 +428,7 @@ impl PreferencesGraphics {
 impl Controller for PreferencesGraphics {
     fn on_initialized(&mut self, cx: &mut Cx<'_>) {
         let display = !cx.sink.displays().is_empty();
-        for n in UNUSED {
+        for n in UNUSED.into_iter().chain([LOCK_ROW]) {
             let w = find(cx, n);
             wd(cx, w).vis = Vis::Collapsed;
         }
@@ -494,7 +466,6 @@ impl Controller for PreferencesGraphics {
         cx.view.tree_mut().set_prop(mode, "Items", Value::Array(items));
         cx.visit::<DropMenu, _>(mode, |m, cx| m.initialize(cx));
         self.add_frame_rate_row(cx);
-        self.add_weather_row(cx);
         self.setup_scrolling(cx);
         let me = cx.w;
         for (name, id) in [
@@ -511,6 +482,7 @@ impl Controller for PreferencesGraphics {
             t.on_toggle_changed.add(Handler { owner: me, id: H_OCCLUSION })
         });
         Self::toggle(cx, "UI_ToggleFramerate", |t, _| t.on_toggle_changed.add(Handler { owner: me, id: H_FPS }));
+        Self::toggle(cx, LOCK_ROW, |t, _| t.on_toggle_changed.add(Handler { owner: me, id: H_LOCK }));
     }
 
     fn construct(&mut self, cx: &mut Cx<'_>) {
@@ -557,9 +529,10 @@ impl Controller for PreferencesGraphics {
                 cx.prefs.graphics.show_fps = on;
                 self.changed(cx);
             }
-            (H_WEATHER, _) => {
+            // U@36376: Set-Input-LockMouseToViewport (the app applies it; the build broadcasts only when it goes off)
+            (H_LOCK, _) => {
                 let Some(&on) = arg.downcast_ref::<bool>() else { return };
-                cx.prefs.weather.effects = on;
+                cx.prefs.input.players[0].lock_mouse_to_viewport = on;
                 self.changed(cx);
             }
             // OnScroll @35744: the page's context only

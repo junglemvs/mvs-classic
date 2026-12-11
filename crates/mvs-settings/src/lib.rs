@@ -110,6 +110,8 @@ pub struct GraphicsSettings {
     pub show_fps: bool,
     /// SkipCharacterOcclusionSorting: PFGCamera's priority captures destroyed at its BeginPlay.
     pub skip_character_occlusion_sorting: bool,
+    /// (the port's own) The Christmas decorations on the stages (presents, garland, lights): this game's alone.
+    pub decorations: bool,
 }
 
 /// `GraphicsSettings::frame_rate_limit`'s value of no limit: frames drawn as fast as they can be, not waiting on the
@@ -134,6 +136,7 @@ impl Default for GraphicsSettings {
             frame_rate_limit: 0,
             show_fps: false,
             skip_character_occlusion_sorting: false,
+            decorations: true,
         }
     }
 }
@@ -222,6 +225,20 @@ pub struct UiSettings {
     // Deviation: the build picks it from the server calendar's active events (empty offline: the Trophy Room); here
     // the player picks it on the home screen (mvs-ui widgets/home.rs), Festiversus by default (the user's choice).
     pub menu_background: String,
+    /// (the port's own) The default background this player was last given (`UiSettings::offer_menu_background`):
+    /// "" before the first.
+    pub menu_background_offered: String,
+}
+
+impl UiSettings {
+    /// An update's default background shown once: when the default is one this player was not given yet, the
+    /// background becomes it; after that the player's own pick on the home screen stays.
+    pub fn offer_menu_background(&mut self) {
+        if self.menu_background_offered != MENU_BACKGROUND_DEFAULT {
+            self.menu_background = MENU_BACKGROUND_DEFAULT.into();
+            self.menu_background_offered = MENU_BACKGROUND_DEFAULT.into();
+        }
+    }
 }
 
 /// `UiSettings::menu_background`'s value of MainMenuBackground's own material.
@@ -258,6 +275,7 @@ impl Default for UiSettings {
             invites: true,
             chat_in_match: true,
             menu_background: MENU_BACKGROUND_DEFAULT.into(),
+            menu_background_offered: String::new(),
         }
     }
 }
@@ -325,6 +343,7 @@ impl Settings {
                 g.skip_character_occlusion_sorting,
                 any,
             ),
+            decorations: take(s, "decorations", g.decorations, any),
         };
         let s = section(root, "audio", &empty);
         let a = d.audio;
@@ -365,6 +384,7 @@ impl Settings {
             invites: take(s, "invites", u.invites, any),
             chat_in_match: take(s, "chat_in_match", u.chat_in_match, any),
             menu_background: take(s, "menu_background", u.menu_background, any),
+            menu_background_offered: take(s, "menu_background_offered", u.menu_background_offered, any),
         };
         let input = input::input_from(root, &empty);
         let s = section(root, "profile", &empty);
@@ -543,6 +563,26 @@ mod tests {
     }
 
     #[test]
+    fn a_new_default_background_is_given_once() {
+        let mut s = Settings::default();
+        // (a player who picked the Trophy Room before the default was offered gets the default once)
+        s.ui.menu_background = MENU_BACKGROUND_OWN.into();
+        s.ui.offer_menu_background();
+        assert_eq!(s.ui.menu_background, MENU_BACKGROUND_DEFAULT);
+        assert_eq!(s.ui.menu_background_offered, MENU_BACKGROUND_DEFAULT);
+        // then their own pick stays
+        s.ui.menu_background = MENU_BACKGROUND_OWN.into();
+        s.ui.offer_menu_background();
+        assert_eq!(s.ui.menu_background, MENU_BACKGROUND_OWN);
+        // and the offer is saved with the rest
+        let d = scratch("offer");
+        s.save(&d).unwrap();
+        let mut back = Settings::load(&d);
+        back.ui.offer_menu_background();
+        assert_eq!(back.ui.menu_background, MENU_BACKGROUND_OWN);
+    }
+
+    #[test]
     fn a_save_reads_back_whole() {
         let d = scratch("save");
         let mut s = Settings::default();
@@ -560,6 +600,7 @@ mod tests {
         s.ui.menu_background = MENU_BACKGROUND_OWN.into();
         s.input.players[2].up_to_jump = true;
         s.input.players[1].input_buffer_cap = 12;
+        s.input.players[0].lock_mouse_to_viewport = true;
         s.input.bindings = Some(indexmap::IndexMap::from([("Attack-P0".to_string(), vec!["J".to_string()])]));
         s.profile.name = "Velma".into();
         s.save(&d).unwrap();

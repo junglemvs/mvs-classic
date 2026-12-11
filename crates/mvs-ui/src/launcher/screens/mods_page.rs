@@ -33,6 +33,9 @@ fn marks(r: &ModRow) -> Vec<(Tone, String)> {
     if !r.failures.is_empty() {
         out.push((Tone::Bad, w::files_failed(r.failures.len())));
     }
+    if !r.left_out.is_empty() {
+        out.push((Tone::Warn, w::parts_left_out(r.left_out.len())));
+    }
     for c in &r.clashes {
         out.push((Tone::Warn, c.clone()));
     }
@@ -97,7 +100,7 @@ pub(super) fn window(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Ve
     match st.mod_open.clone() {
         Some(file) => {
             let row = v.rows.iter().find(|r| r.file == file).cloned().unwrap_or_default();
-            body(c, pane, &mut scroll, |c, top| opened(c, &row, st, x, wd, top + 12.0, out) - top);
+            body(c, pane, &mut scroll, |c, top| opened(c, &row, st, x, wd, top + 12.0, v.use_mods, out) - top);
         }
         None if v.rows.is_empty() => body(c, pane, &mut scroll, |c, top| empty(c, &v.notes, x, wd, top + 12.0) - top),
         None => body(c, pane, &mut scroll, |c, top| list(c, m, st, x, wd, top + 12.0, pane, out) - top),
@@ -162,13 +165,19 @@ fn arrow(c: &mut Canvas, x: f32, y: f32, up: bool, disabled: bool) -> bool {
     hover && c.pointer.click
 }
 
-/// A mod's on / off switch at `x`, `y`; its click.
-fn toggle(c: &mut Canvas, x: f32, y: f32, on: bool) -> bool {
+/// A mod's on / off switch at `x`, `y`; its click (never when `disabled`: drawn off and faded).
+fn toggle(c: &mut Canvas, x: f32, y: f32, on: bool, disabled: bool) -> bool {
     let sw = [x, y, TOGGLE[0], TOGGLE[1]];
-    let hover = c.hover(sw);
-    c.solid(sw, if on { ORANGE } else { rgba(255, 255, 255, if hover { 0.22 } else { 0.16 }) }, 12.0);
+    let on = on && !disabled;
+    let hover = !disabled && c.hover(sw);
+    let track = if on { ORANGE } else { rgba(255, 255, 255, if hover { 0.22 } else { 0.16 }) };
+    let mut knob = WHITE;
+    if disabled {
+        knob[3] = 0.4;
+    }
+    c.solid(sw, track, 12.0);
     let kx = if on { sw[0] + 22.0 } else { sw[0] + 2.0 };
-    c.solid([kx, sw[1] + 2.0, 20.0, 20.0], WHITE, 10.0);
+    c.solid([kx, sw[1] + 2.0, 20.0, 20.0], knob, 10.0);
     hover && c.pointer.click
 }
 
@@ -241,7 +250,7 @@ fn list(
             c.framed([x, top, wd, h], Fill::Solid(rgba(255, 255, 255, 0.015)), 1.0, LINE, 12.0);
             continue;
         }
-        let ctl = row_controls(c, row, k, reorderable, x, wd, top, h, false, out);
+        let ctl = row_controls(c, row, k, reorderable, x, wd, top, h, false, v.use_mods, out);
         let rect = [x, top, wd, h];
         let over_ctl = ctl.iter().any(|r| c.hover(*r));
         if !row.character && pressed && c.hover(rect) && !over_ctl {
@@ -262,7 +271,7 @@ fn list(
         let dy = at.map_or(0.0, |p| p[1] - d.y0);
         let top = tops[d.from] + dy;
         c.shadow([x, top + 10.0, wd, h], rgba(0, 0, 0, 0.5), 12.0, 24.0);
-        row_controls(c, row, d.from, n, x, wd, top, h, true, &mut Vec::new());
+        row_controls(c, row, d.from, n, x, wd, top, h, true, v.use_mods, &mut Vec::new());
     }
     y = ty + 6.0;
     hints(c, x, wd, y)
@@ -281,6 +290,7 @@ fn row_controls(
     top: f32,
     h: f32,
     lifted: bool,
+    all_on: bool,
     out: &mut Vec<Action>,
 ) -> Vec<[f32; 4]> {
     let rect = [x, top, wd, h];
@@ -312,12 +322,12 @@ fn row_controls(
     let sw = c.width(Face::Body, 14.0, 0.0, &row.size);
     c.text(Face::Body, 14.0, size_x + SIZE_W - sw, top + 32.0 - 11.0, 20.0, &row.size, DIM);
     let (up, down, switched) = if row.character {
-        (false, false, false)
+        (false, false, toggle(c, sw_x, cy, row.on, !all_on))
     } else {
         (
             arrow(c, up_x, ay, true, lifted || k == 0),
             arrow(c, down_x, ay, false, lifted || k + 1 >= n),
-            toggle(c, sw_x, cy, row.on),
+            toggle(c, sw_x, cy, row.on, !all_on),
         )
     };
     if !lifted {
@@ -334,7 +344,7 @@ fn row_controls(
     // the name and its lines
     let tx = x + 40.0;
     let tw = size_x - 12.0 - tx;
-    let name_col = if row.on { WHITE } else { DIM };
+    let name_col = if row.on && all_on { WHITE } else { DIM };
     c.text_cut(Face::Semi, 15.5, tx, top + 12.0, 22.0, &row.name, name_col, tw);
     let line = if !row.applied {
         w::NOT_APPLIED.to_owned()
@@ -354,7 +364,17 @@ fn row_controls(
 }
 
 /// The opened mod: back to the list, its name and file, its problems in full, its files; the y after it.
-fn opened(c: &mut Canvas, row: &ModRow, st: &mut PageState, x: f32, wd: f32, y: f32, out: &mut Vec<Action>) -> f32 {
+#[allow(clippy::too_many_arguments)] // the mod, the page's state, its place, the All mods switch, the actions
+fn opened(
+    c: &mut Canvas,
+    row: &ModRow,
+    st: &mut PageState,
+    x: f32,
+    wd: f32,
+    y: f32,
+    all_on: bool,
+    out: &mut Vec<Action>,
+) -> f32 {
     let mut y = y;
     let label = format!("\u{2039} {}", w::BACK_TO_MODS);
     if c.button(x - 10.0, y, &label, true, Btn::Ghost, false).0 {
@@ -365,7 +385,7 @@ fn opened(c: &mut Canvas, row: &ModRow, st: &mut PageState, x: f32, wd: f32, y: 
     let hl = c.fonts.normal(Face::Display, 26.0 * c.s) / c.s;
     c.text_with(Face::Display, 26.0, 0.26, x, y, hl, &row.name.to_uppercase(), Fill::Solid(WHITE), None, 1.0);
     let sw_x = x + wd - TOGGLE[0];
-    if !row.character && toggle(c, sw_x, y + (hl - TOGGLE[1]) * 0.5, row.on) {
+    if toggle(c, sw_x, y + (hl - TOGGLE[1]) * 0.5, row.on, !all_on) {
         out.push(Action::ToggleMod(row.file.clone()));
     }
     y += hl + 2.0;
@@ -399,6 +419,15 @@ fn opened(c: &mut Canvas, row: &ModRow, st: &mut PageState, x: f32, wd: f32, y: 
             y += mono;
             let why = format!("{}: {}", f.kind, f.reason);
             y += c.para(Face::Body, 13.5, 13.5 * 1.45, x + 12.0, y, wd - 12.0, &why, BAD) + 6.0;
+        }
+    }
+    if !row.left_out.is_empty() {
+        y += 4.0;
+        for l in &row.left_out {
+            c.dot([x + 3.0, y + mono * 0.5], 3.0, WARN);
+            c.text_cut(Face::Mono, 12.0, x + 12.0, y, mono, &l.path, hex_text(), wd - 12.0);
+            y += mono;
+            y += c.para(Face::Body, 13.5, 13.5 * 1.45, x + 12.0, y, wd - 12.0, &l.reason, WARN) + 6.0;
         }
     }
     for clash in &row.clashes {
@@ -441,7 +470,6 @@ fn foot(c: &mut Canvas, m: &Model, x: f32, wd: f32, y: f32, out: &mut Vec<Action
         Applied::Pending => (Tone::Warn, w::MODS_PENDING.to_owned()),
         Applied::Applying => (Tone::Plain, w::MODS_APPLYING.to_owned()),
         Applied::Failed(why) => (Tone::Bad, w::mods_failed(why)),
-        Applied::StoreGiven => (Tone::Warn, w::MODS_STORE_GIVEN.to_owned()),
     };
     let aw = c.btn_width(w::APPLY_NOW, false, Btn::Primary);
     let failed = matches!(v.applied, Applied::Failed(_));
@@ -450,7 +478,7 @@ fn foot(c: &mut Canvas, m: &Model, x: f32, wd: f32, y: f32, out: &mut Vec<Action
     let sx = x + wd - aw - pw - 24.0 - TOGGLE[0];
     let lw = c.width(Face::Medium, 14.5, 0.0, w::ALL_MODS);
     c.text(Face::Medium, 14.5, sx - 10.0 - lw, y + 19.0 - 10.0, 20.0, w::ALL_MODS, WHITE);
-    if toggle(c, sx, y + 19.0 - TOGGLE[1] * 0.5, v.use_mods) {
+    if toggle(c, sx, y + 19.0 - TOGGLE[1] * 0.5, v.use_mods, false) {
         out.push(Action::ToggleUseMods);
     }
     let tw = sx - 10.0 - lw - 20.0 - x;

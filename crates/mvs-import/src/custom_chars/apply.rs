@@ -402,7 +402,7 @@ pub fn apply_custom_chars(
     let cache = PackageCache::new(merged_paks.clone() as Arc<dyn FileSource>, paths.clone(), budget.cache);
     let shared = Shared::default();
     let extra_keys: HashSet<String> = extra_fighters.iter().map(|f| f.key.clone()).collect();
-    shared.insert(ExtraRoster { fighters: extra_fighters });
+    shared.put(ExtraRoster { fighters: extra_fighters });
 
     let cx = Cx { paks: &merged_paks, paths: &paths, cache: &cache, catalog: &catalog, shared: &shared, store: &reads };
     let gate = Gate::new(budget.entries);

@@ -18,6 +18,7 @@ use super::controls::bar_buttons::{BarButton, P_ICON, P_ID, P_LABEL, P_TOOLTIP};
 use super::controls::buttons::WHITE;
 use super::controls::interactor::{self, batch_set_context, set_focused};
 use super::controls::{bind, find, focus_frame, wd};
+use super::holiday_lights;
 use super::modals::show_modal_generic;
 use super::nav::{GlobalNav, ToolbarIconButton, live};
 use super::play_online::PlayOnline;
@@ -183,7 +184,14 @@ pub struct Homescreen {
     party_full: Option<bool>,
     /// The background switch (`add_background_switch`).
     background_switch: Option<WidgetId>,
+    /// The Christmas lights' widget (`add_lights`).
+    lights: Option<WidgetId>,
+    /// The string laid out (`lay_lights`) and the screen and the rectangles it was laid out for.
+    lights_laid: Option<(LightsPlace, holiday_lights::Lights)>,
 }
+
+/// Where the lights hang: the screen's top left and size, the rectangles they keep clear of.
+type LightsPlace = ([f64; 2], [f64; 2], Vec<[f64; 4]>);
 
 impl Homescreen {
     /// OnPartyChanged @13806: WBP_PlayOnline.PartyChange(party.full), on each change of the party and
@@ -346,6 +354,67 @@ impl Homescreen {
         self.background_tip(cx);
     }
 
+    /// The Christmas lights hung across the top of the screen: a widget of no look of its own over the fighter and
+    /// the screen's shades (after UI_ParallaxItems) and under the rest of its widgets, its quads made each frame
+    /// (`lay_lights`).
+    // Deviation: the lights are the port's own, on the Festiversus background only.
+    fn add_lights(&mut self, cx: &mut Cx<'_>) {
+        let Some(&root) = cx.view.tree().widget(cx.w).children.first() else { return };
+        let bundle = cx.view.bundle.clone();
+        let w = cx.view.tree_mut().create_plain(&bundle, "Image", "HolidayLights");
+        wd(cx, w).vis = Vis::HitTestInvisible;
+        let t = cx.view.tree();
+        let at =
+            t.widget(root).children.iter().position(|&c| t.widget(c).name == "UI_ParallaxItems").map_or(0, |i| i + 1);
+        MenuView::add_child(cx, root, w, Some(at));
+        self.lights = Some(w);
+    }
+
+    /// The lights' quads now, over the screen the home screen fills, kept off the XP bar and the news card; none
+    /// unless the Festiversus background shows.
+    fn lay_lights(&mut self, cx: &mut Cx<'_>) {
+        let Some(w) = self.lights else { return };
+        let on = cx.prefs.ui.menu_background == holiday_lights::FESTIVERSUS;
+        let t = cx.view.tree();
+        let rect = |id: WidgetId| {
+            t.painted(id).map(|p| {
+                let m = p.transform;
+                let xs = [
+                    m[4],
+                    m[0] * p.size[0] + m[4],
+                    m[2] * p.size[1] + m[4],
+                    m[0] * p.size[0] + m[2] * p.size[1] + m[4],
+                ];
+                let ys = [
+                    m[5],
+                    m[1] * p.size[0] + m[5],
+                    m[3] * p.size[1] + m[5],
+                    m[1] * p.size[0] + m[3] * p.size[1] + m[5],
+                ];
+                let (lo, hi) = (
+                    |v: [f64; 4]| v.iter().copied().fold(f64::MAX, f64::min),
+                    |v: [f64; 4]| v.iter().copied().fold(f64::MIN, f64::max),
+                );
+                [lo(xs), lo(ys), hi(xs), hi(ys)]
+            })
+        };
+        let mut quads = Vec::new();
+        if let (true, Some(screen)) = (on, t.widget(w).parent.and_then(rect)) {
+            let clear: Vec<[f64; 4]> =
+                ["UI_AccountLevel_XPBar", "UI_PromoTickerSmall"].iter().filter_map(|n| rect(find(cx, n))).collect();
+            let place = ([screen[0], screen[1]], [screen[2] - screen[0], screen[3] - screen[1]], clear);
+            // (laid out again only when the screen or what it keeps clear of moves: each frame only twinkles)
+            if self.lights_laid.as_ref().is_none_or(|(p, _)| *p != place) {
+                let lights = holiday_lights::Lights::top_string(place.0, place.1, &place.2);
+                self.lights_laid = Some((place, lights));
+            }
+            if let Some((_, lights)) = &self.lights_laid {
+                lights.quads(cx.now(), &mut quads);
+            }
+        }
+        wd(cx, w).mesh = Some(std::sync::Arc::new(quads));
+    }
+
     /// The switch's tip: "Menu Background: " and the shown background's name.
     fn background_tip(&self, cx: &mut Cx<'_>) {
         let Some(w) = self.background_switch else { return };
@@ -486,6 +555,7 @@ impl Controller for Homescreen {
         if self.party_full.is_some() {
             self.party_follows(cx);
         }
+        self.lay_lights(cx);
     }
 
     fn on_initialized(&mut self, cx: &mut Cx<'_>) {
@@ -537,6 +607,7 @@ impl Controller for Homescreen {
         });
         self.update_badges(cx, bar);
         self.add_background_switch(cx);
+        self.add_lights(cx);
         // (the port's own) the lobby's map thumbnail and the Collection's portraits, held before the first frame
         let mut names: Vec<String> = roster_pictures(cx.view);
         names.extend(map_pictures(cx.view, &["map_m011_largenoplat"]).into_iter().flatten());

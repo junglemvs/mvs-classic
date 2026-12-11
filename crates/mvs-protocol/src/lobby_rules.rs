@@ -15,6 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::names::{Profanity, clean_lobby_name};
 use crate::setup::{FREE_FOR_ALL, ONE_VS_ONE, TWO_VS_TWO, TeamStyle, WheelWire};
 use crate::weather::Weather;
 
@@ -57,8 +58,9 @@ impl LobbyStyle {
 
 /// The most players a lobby holds, bots included: the sim's `MAX_PLAYERS` and the wire's `MAX_SLOTS`.
 pub const MAX_LOBBY_PLAYERS: usize = crate::match_wire::MAX_SLOTS;
-/// The fewest players of a Free For All (the build's lobby: exactly this many).
-pub const FFA_MIN_PLAYERS: usize = 4;
+/// The fewest players of a Free For All.
+/// Deviation: the build's lobby takes exactly 4; the port's custom games start from 3.
+pub const FFA_MIN_PLAYERS: usize = 3;
 /// The most players of a match the build has (a lobby of more is a big match: only the maps that hold it).
 pub const BUILD_MAX_PLAYERS: usize = 4;
 
@@ -266,8 +268,8 @@ impl MutatorSet {
 }
 
 /// The lobby settings' values (LobbyOptions). A new lobby starts with every option at its initial value; a lobby
-/// kept across its matches keeps them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// kept across its matches keeps them. (the port's own) A new lobby starts with the KO cam on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LobbyOptions {
     pub public: bool,
@@ -276,11 +278,26 @@ pub struct LobbyOptions {
     pub mutators: MutatorSet,
     #[serde(default, skip_serializing_if = "WheelOptions::is_default")]
     pub wheel: WheelOptions,
-    /// (the port's own) Left off the wire when off, as an older core's lobby has it.
+    /// (the port's own) Left off the wire when off, as an older core's lobby has it (so a lobby's text without it
+    /// reads off, whatever a new lobby starts with).
     #[serde(default, skip_serializing_if = "is_false")]
     pub ko_cam: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub play_of_match: bool,
+}
+
+impl Default for LobbyOptions {
+    fn default() -> LobbyOptions {
+        LobbyOptions {
+            public: false,
+            stocks: false,
+            invited_only: false,
+            mutators: MutatorSet::default(),
+            wheel: WheelOptions::default(),
+            ko_cam: true,
+            play_of_match: false,
+        }
+    }
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // (serde's skip_serializing_if takes a reference)
@@ -467,6 +484,16 @@ pub struct LobbySetup {
     pub wheel: Option<WheelWire>,
 }
 
+/// What a map has to hold for the match a lobby starts now (`LobbyRules::match_shape`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchShape {
+    /// The match's ETeamStyle (`ONE_VS_ONE`, `TWO_VS_TWO`, `FREE_FOR_ALL`).
+    pub team_style: TeamStyle,
+    /// More players than a match of the build has (`LobbyRules::is_big`).
+    pub big: bool,
+}
+
 /// The started match config with the account of each player index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartedMatch {
@@ -491,6 +518,9 @@ pub struct LobbyRules {
     /// `enabled_maps`.
     pub map_weathers: Vec<Weather>,
     pub leader_id: String,
+    /// (the port's own) The leader's name of the game, shown as the lobby's title and in the custom games list;
+    /// '' (none): the lobby shows what it does without one. Set through `set_name`.
+    pub name: String,
     pub teams: [Vec<LobbyPlayer>; 2],
     /// The lobby's spectators (the build's TeamIndex 4; the port's `SPECTATOR_TEAM`), humans only, at most
     /// [`MAX_SPECTATORS`].
@@ -514,6 +544,7 @@ impl Default for LobbyRules {
             enabled_maps: vec!["map_m011_largenoplat".to_string()],
             map_weathers: vec![Weather::DEFAULT],
             leader_id: String::new(),
+            name: String::new(),
             teams: [Vec::new(), Vec::new()],
             spectators: Vec::new(),
             ready: Vec::new(),
@@ -537,6 +568,9 @@ pub struct LobbyData {
     #[serde(default, skip_serializing_if = "all_default")]
     pub map_weathers: Vec<Weather>,
     pub leader_id: String,
+    /// (the port's own) The game's name; absent (none, or an older core's lobby): ''.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub teams: Vec<Vec<LobbyPlayer>>,
     /// The spectators, in the order they came (none: absent).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -564,6 +598,7 @@ impl LobbyRules {
             enabled_maps: self.enabled_maps.clone(),
             map_weathers: self.map_weathers.clone(),
             leader_id: self.leader_id.clone(),
+            name: self.name.clone(),
             teams: self.teams.to_vec(),
             spectators: self.spectators.clone(),
             ready: self.ready.clone(),
@@ -581,11 +616,21 @@ impl LobbyRules {
         self.map_weathers = d.map_weathers.clone();
         self.map_weathers.resize(self.enabled_maps.len(), Weather::DEFAULT);
         self.leader_id = d.leader_id.clone();
+        self.name = d.name.clone();
         let mut teams = d.teams.iter().cloned();
         self.teams = [teams.next().unwrap_or_default(), teams.next().unwrap_or_default()];
         self.spectators = d.spectators.clone();
         self.ready = d.ready.clone();
         self.options = d.options;
+    }
+
+    /// (the port's own) The game's name as asked: cleaned as a name is ([`clean_lobby_name`]); '' clears it. A name
+    /// the bad-words list refuses is not taken: the host core says so by leaving the lobby as it was.
+    pub fn set_name(&mut self, name: &str, refused: &Profanity) {
+        let n = clean_lobby_name(name);
+        if !refused.refuses(&n) {
+            self.name = n;
+        }
     }
 
     /// Both teams' players in order.
@@ -818,15 +863,16 @@ impl LobbyRules {
         }
     }
 
-    /// SetMaps.
-    /// Deviation: a team style change leaves the maps as they are (the backend's rule is not in the build).
+    /// SetMaps. These rules hold no map data: a team style change leaves the maps as they are here, and the leader's
+    /// game sends the maps the new style's rotation holds (`mvs-ui` custom_game `keep_fitting_maps`).
+    /// Unverified: what the backend does to the maps at a style change is not in the build.
     pub fn set_maps(&mut self, maps: &[String]) {
         self.set_maps_with(maps, &[]);
     }
 
-    /// (the port's own) SetMaps with the leader's weather pick of each map, by its index in `maps`: a map past the
-    /// end of `weathers` keeps the pick it had (Default for a map that was not enabled). A map named twice keeps
-    /// its first.
+    /// (the port's own) SetMaps with the leader's weather pick of each map, by its index in `maps` (the rule is
+    /// `LobbySetMaps`'s doc: a map past the end of `weathers` keeps the pick it had). A map named twice keeps its
+    /// first.
     pub fn set_maps_with(&mut self, maps: &[String], weathers: &[Weather]) {
         let mut out: Vec<String> = Vec::new();
         let mut picks: Vec<Weather> = Vec::new();
@@ -869,13 +915,17 @@ impl LobbyRules {
     ///   UnbalancedTeams     not Free For All, and the teams differ in size (@1410c5dd0..6074)
     ///   TooManySpectators   more than MAX_SPECTATORS team-4 members, whether or not the player checks ran
     ///   NoMapsSelected      no enabled map (@1410c61c3)
-    ///   NotAllPlayersReady  the ready count differs from the count of every team's members that are not bots
-    ///                       (@1410c6290..6369), the spectators' team 4 among them
+    ///   NotAllPlayersReady  a team's human member is not ready (the build: the ready count differs from the count
+    ///                       of every team's members that are not bots, @1410c6290..6369, the spectators' team 4
+    ///                       among them)
     ///   YouAreNotTheLeader  (the widget asks for the leader only)
     ///
+    /// Deviation: a spectator is not waited for (the port's own): only the humans in a team have to be
+    /// ready, and a lobby with no player in a team still fails the player counts. The build waits for team 4 too.
     /// Deviation: Versus (the port's own style) takes any split of up to 4 a team: NotEnoughPlayers while a team is
-    /// empty, TooManyPlayers for a team over 4, no UnbalancedTeams. Free For All keeps the build's NotEnoughPlayers
-    /// under 4 and takes up to 8 (the port's own big matches; the build's TooManyPlayers is over 4).
+    /// empty, TooManyPlayers for a team over 4, no UnbalancedTeams. Free For All's NotEnoughPlayers is under
+    /// `FFA_MIN_PLAYERS` (3; the build's is under 4) and it takes up to 8 (the port's own big matches; the build's
+    /// TooManyPlayers is over 4).
     pub fn get_start_match_blockers(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         let n = self.player_count();
@@ -903,8 +953,7 @@ impl LobbyRules {
         if self.enabled_maps.is_empty() {
             out.push(BLOCKER_NO_MAPS);
         }
-        let humans = self.players().iter().filter(|p| !p.is_bot).count() + self.spectators.len();
-        if self.ready.len() != humans {
+        if self.players().iter().any(|p| !p.is_bot && !self.ready.contains(&p.account_id)) {
             out.push(BLOCKER_NOT_READY);
         }
         out
@@ -920,12 +969,30 @@ impl LobbyRules {
         self.player_count() > BUILD_MAX_PLAYERS
     }
 
-    /// The enabled maps the started match draws from: every one, or for a big match the ones `holds_big` says hold
-    /// one of the lobby's style (the game's own stages decide it: the host core has no game data, so the leader's
-    /// game sends this list with its start). Empty: the match cannot start.
-    pub fn match_maps(&self, holds_big: &dyn Fn(&str, LobbyStyle) -> bool) -> Vec<String> {
-        let big = self.is_big();
-        self.enabled_maps.iter().filter(|m| !big || holds_big(m, self.team_style)).cloned().collect()
+    /// The match the lobby starts now (`match_setup`'s team style, `is_big`).
+    pub fn match_shape(&self) -> MatchShape {
+        let team_style = match self.team_style {
+            LobbyStyle::FreeForAll => FREE_FOR_ALL,
+            LobbyStyle::Versus if self.teams[0].len() == 1 && self.teams[1].len() == 1 => ONE_VS_ONE,
+            LobbyStyle::Versus => TWO_VS_TWO,
+        };
+        MatchShape { team_style, big: self.is_big() }
+    }
+
+    /// (the port's own) Whether a start that says it judged its maps for the shape `sent` (`lobby.startMatch`'s
+    /// `shape`) may go ahead: the shape is the one the lobby starts now (a bot added or a player joining after the
+    /// leader's game judged the maps changes it, a 1 vs 1 into a 1 vs 2). None (an older game): not checked.
+    pub fn start_shape_holds(&self, sent: Option<MatchShape>) -> bool {
+        sent.is_none_or(|s| s == self.match_shape())
+    }
+
+    /// The enabled maps the started match draws from: the ones `plays` says hold the match the lobby starts now
+    /// (`match_shape`: the map's rotation holds its team style; a big match's stage has a start for each player).
+    /// The game's own data decides it: the host core has none, so the leader's game sends this list with its start.
+    /// Empty: the match cannot start.
+    pub fn match_maps(&self, plays: &dyn Fn(&str, MatchShape) -> bool) -> Vec<String> {
+        let shape = self.match_shape();
+        self.enabled_maps.iter().filter(|m| plays(m, shape)).cloned().collect()
     }
 
     /// The active match config of the started match, with the account of each player index. The team index of a
@@ -947,9 +1014,9 @@ impl LobbyRules {
         let stocks = self.options.stocks;
         let mut order: Vec<(&LobbyPlayer, u32)> = Vec::new();
         let sizes = [self.teams[0].len(), self.teams[1].len()];
-        let team_style = if ffa {
+        let team_style = self.match_shape().team_style;
+        if ffa {
             order.extend(self.players().into_iter().zip(0..));
-            FREE_FOR_ALL
         } else {
             let first = usize::from(sizes[1] > sizes[0]);
             for k in 0..sizes[0].max(sizes[1]) {
@@ -959,8 +1026,7 @@ impl LobbyRules {
                     }
                 }
             }
-            if sizes == [1, 1] { ONE_VS_ONE } else { TWO_VS_TWO }
-        };
+        }
         let character = |p: &LobbyPlayer| if p.character.is_empty() { None } else { Some(p.character.clone()) };
         StartedMatch {
             setup: LobbySetup {
@@ -993,6 +1059,24 @@ impl LobbyRules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_name_travels_only_when_set_and_is_refused_by_the_word_list() {
+        use crate::names::{BAD_WORDS, Profanity};
+        let list = Profanity::new(&BAD_WORDS);
+        let mut r = LobbyRules::new();
+        assert!(!serde_json::to_string(&r.data()).unwrap().contains("\"name\""), "unset: the older lobby's text");
+        r.set_name("  Night Brawl ", &list);
+        let text = serde_json::to_string(&r.data()).unwrap();
+        assert!(text.contains(r#""name":"Night Brawl""#));
+        let mut other = LobbyRules::new();
+        other.load(&serde_json::from_str(&text).unwrap());
+        assert_eq!(other.name, "Night Brawl");
+        r.set_name("fuck you", &list);
+        assert_eq!(r.name, "Night Brawl", "a refused name leaves the name as it was");
+        r.set_name("  ", &list);
+        assert_eq!(r.name, "", "an empty name clears it");
+    }
     use crate::weather::{SkyPick, TimePick};
 
     /// A pick of a sky alone, of a time alone.
@@ -1096,16 +1180,19 @@ mod tests {
     }
 
     #[test]
-    fn ffa_keeps_the_builds_rules() {
-        let mut r = versus(2, 1);
+    fn ffa_starts_from_three() {
+        let mut r = versus(2, 0);
         r.set_team_style(LobbyStyle::FreeForAll);
         assert_eq!(r.get_start_match_blockers(), vec![BLOCKER_NOT_ENOUGH]);
+        r.add_bot(0, "finn", "", 3);
+        assert!(r.can_start_match(), "3: {:?}", r.get_start_match_blockers());
+        assert_eq!(r.match_setup().setup.team_style, FREE_FOR_ALL);
         r.add_bot(0, "batman", "", 3);
         assert!(r.can_start_match());
         let m = r.match_setup();
         assert_eq!(m.setup.team_style, FREE_FOR_ALL);
         // the lobby's order
-        assert_eq!(m.ids, vec!["local", "bot-1", "bot-3", "bot-2"]);
+        assert_eq!(m.ids, vec!["local", "bot-1", "bot-2", "bot-3"]);
     }
 
     #[test]
@@ -1272,12 +1359,24 @@ mod tests {
     fn a_big_match_draws_only_the_maps_that_hold_it() {
         let mut r = versus(2, 2);
         r.set_maps(&["small".into(), "large".into()]);
-        let holds = |m: &str, s: LobbyStyle| m == "large" && s == LobbyStyle::Versus;
+        let holds = |m: &str, s: MatchShape| !s.big || (m == "large" && s.team_style == TWO_VS_TWO);
         assert_eq!(r.match_maps(&holds), vec!["small", "large"], "four players: every map");
         r.add_bot(1, "finn", "", 3);
         assert_eq!(r.match_maps(&holds), vec!["large"]);
         r.set_team_style(LobbyStyle::FreeForAll);
         assert!(r.match_maps(&holds).is_empty());
+    }
+
+    #[test]
+    fn the_match_shape_is_the_match_setups() {
+        let mut r = versus(1, 1);
+        assert_eq!(r.match_shape(), MatchShape { team_style: ONE_VS_ONE, big: false });
+        assert_eq!(r.match_setup().setup.team_style, ONE_VS_ONE);
+        r.add_bot(1, "finn", "", 3);
+        assert_eq!(r.match_shape().team_style, TWO_VS_TWO);
+        r.set_team_style(LobbyStyle::FreeForAll);
+        assert_eq!(r.match_shape().team_style, FREE_FOR_ALL);
+        assert_eq!(r.match_setup().setup.team_style, FREE_FOR_ALL);
     }
 
     #[test]
@@ -1370,11 +1469,10 @@ mod tests {
         assert!(r.ready.contains(&"h0".to_string()), "a move keeps the ready");
         assert!(!r.join_spectators("h0"), "already one");
         assert!(!r.join_spectators("bot-1"), "a bot is never a spectator");
-        // a spectator is waited for as a player (NotAllPlayersReady counts team 4)
+        // a spectator is not waited for
         r.set_ready("h0", false);
-        assert_eq!(r.get_start_match_blockers(), vec![BLOCKER_NOT_READY]);
-        r.set_ready("h0", true);
         assert!(r.can_start_match(), "{:?}", r.get_start_match_blockers());
+        r.set_ready("h0", true);
         assert_eq!(r.match_setup().ids.len(), 3, "a spectator has no slot");
         // back to the players: the smaller team
         assert!(r.join_players("h0"));
@@ -1382,6 +1480,34 @@ mod tests {
         assert_eq!(r.player_count(), 4);
         assert!(!r.join_players("h0"), "not a spectator");
         assert!(r.can_start_match(), "back as a player, still ready");
+    }
+
+    #[test]
+    fn an_unready_spectator_does_not_block_the_start() {
+        let mut r = humans(3);
+        r.add_bot(1, "finn", "", 3);
+        assert!(r.add_spectator("s", "S", ""));
+        assert!(!r.ready.contains(&"s".to_string()));
+        assert!(r.can_start_match(), "{:?}", r.get_start_match_blockers());
+    }
+
+    #[test]
+    fn an_unready_player_still_blocks_the_start() {
+        let mut r = humans(3);
+        r.add_bot(1, "finn", "", 3);
+        assert!(r.add_spectator("s", "S", ""));
+        r.set_ready("h1", false);
+        assert_eq!(r.get_start_match_blockers(), vec![BLOCKER_NOT_READY]);
+    }
+
+    #[test]
+    fn a_lobby_with_no_players_cannot_start() {
+        let mut r = versus(1, 0);
+        assert!(r.add_spectator("s", "S", ""));
+        r.set_ready("s", true);
+        assert!(r.join_spectators("local"));
+        assert!(r.players().is_empty());
+        assert!(!r.can_start_match());
     }
 
     #[test]
@@ -1483,6 +1609,33 @@ mod tests {
         d.map_weathers.clear();
         back.load(&d);
         assert_eq!(back.map_weathers, vec![Weather::DEFAULT, Weather::DEFAULT]);
+    }
+
+    #[test]
+    fn a_short_list_keeps_the_picks_of_the_maps_past_its_end() {
+        let mut r = lobby();
+        r.set_maps_with(&["a".into(), "b".into()], &[sky(SkyPick::Rain), sky(SkyPick::Snow)]);
+        r.set_maps_with(&["a".into(), "b".into(), "c".into()], &[time(TimePick::Night)]);
+        assert_eq!(r.map_weathers, vec![time(TimePick::Night), sky(SkyPick::Snow), Weather::DEFAULT]);
+    }
+
+    #[test]
+    fn an_unknown_weather_name_reads_as_default_in_a_lobby() {
+        let mut v = serde_json::to_value(LobbyRules::new().data()).unwrap();
+        v["enabledMaps"] = serde_json::json!(["a", "b"]);
+        v["mapWeathers"] = serde_json::json!([{"time": "night", "sky": "fog"}, {"sky": "snow"}]);
+        let d: LobbyData = serde_json::from_value(v).unwrap();
+        assert_eq!(d.map_weathers, vec![time(TimePick::Night), sky(SkyPick::Snow)]);
+    }
+
+    #[test]
+    fn a_start_judged_for_another_shape_does_not_hold() {
+        let r = lobby();
+        assert!(r.start_shape_holds(None), "an older game sends none");
+        assert!(r.start_shape_holds(Some(r.match_shape())));
+        let other = MatchShape { team_style: FREE_FOR_ALL, big: true };
+        assert_ne!(other, r.match_shape());
+        assert!(!r.start_shape_holds(Some(other)));
     }
 
     #[test]

@@ -10,31 +10,153 @@ use serde_json::Value;
 
 use serde_json::json;
 
-use super::common::ModalBase;
+use super::common::{ModalBase, Quadrilateral, rgba};
 use super::controls::bar_buttons::{P_ICON, P_ID, P_LABEL, P_TOOLTIP};
 use super::controls::buttons::ButtonSecondary;
 use super::controls::interactor::{FocusedCommon, InteractorState, batch_set_context, set_focused};
 use super::controls::pips::PaginationPips;
-use super::controls::{bind, find, wd};
+use super::controls::{bind, find, prop_bool, prop_f64, prop_str, wd};
 use super::modals::show_modal_generic;
 use super::nav::live;
 use super::section_bar::SectionBar;
+use super::shop_cells::rarity_color;
 use super::social::SocialPanel;
 use crate::bundle::{Bundle, WData};
 use crate::menu::controller::{Controller, Cx, Handler};
 use crate::menu::manager::{Manager, Modal};
 use crate::menu::scroll::{ScrollDestination, scroll_into_view};
 use crate::menu::view::MenuView;
-use crate::slate::{HAlign, Margin, VAlign, Vis, WidgetId};
+use crate::slate::{HAlign, Margin, Mid, VAlign, Vis, WidgetId};
 
-/// What UI_PromoTickerItemSmall reads of a Promotion (the struct's other fields are not read by the two classes).
+/// What UI_PromoTickerItemSmall and UI_PromoTickerLarge read of a Promotion (the struct's other fields, the purchase,
+/// action and deep link data, are none in every promotion of the port: their buttons stay hidden).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Promotion {
     pub slug: String,
-    /// A UI_PromoParent child class by name ("" = none).
+    /// A UI_PromoParent child class by name ("" = none: the hydra look, its title, description and pictures).
     pub pre_determined_widget: String,
     pub title_small: String,
+    pub title: String,
+    pub description: String,
+    /// The pictures the build downloads by URL; the port's own promotions name a picture of the port's own instead
+    /// (`mvs_render::port_pictures`, `mvs_render::map_pictures::NEWS_HOLIDAYS`).
     pub small_image_url: String,
+    pub large_image_url: String,
+    /// (the port's own) A news page of the port's own: `pre_determined_widget` is its page class, filled with the
+    /// port's words and pictures (`NewsPage::fill`); its card on the box is drawn as one without a class (its
+    /// `title_small` and `small_image_url`), not from the class's defaults.
+    pub page: Option<NewsPage>,
+}
+
+/// (the port's own) The port's own news pages, each drawn on one of the build's hand-made promotion pages: its class's
+/// layout (tag, headline, lines, text, tile) and entrance with the port's words and pictures in, the build's art
+/// hidden.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NewsPage {
+    /// The stages' holiday decorations, on UI_Promo_Cromulons: the decorated stage behind it all.
+    Holidays,
+    /// The mods the launcher adds, on UI_Promo_BatmanDay: the launcher's Mods page on its tile.
+    Mods,
+}
+
+/// (the port's own) The mods page's tile, the launcher's Mods page at its own shape (its picture's size), in the
+/// page's units.
+const MODS_TILE: [f64; 2] = [1200.0, 675.0];
+/// (the port's own) The holidays page's note: its margin from the page's foot, over the slanted band.
+const HOLIDAYS_NOTE_BOTTOM: f64 = 170.0;
+/// (the port's own) The mods tile's margin from the page's left and bottom, its turn in degrees and its trim (the
+/// FestiVersus tiles' blue, linear).
+const MODS_TILE_PAD: Margin = Margin { l: 80.0, t: 0.0, r: 0.0, b: 60.0 };
+const MODS_TILE_ANGLE: f64 = -3.0;
+const MODS_TRIM: [f64; 4] = [0.0, 0.25, 1.0, 1.0];
+/// (the port's own) The mods page under its halftone, in the place of Batman's art: the launcher's night blue (linear).
+const MODS_PAGE: [f64; 4] = [0.004, 0.007, 0.04, 1.0];
+
+impl NewsPage {
+    pub fn class(self) -> &'static str {
+        match self {
+            NewsPage::Holidays => "UI_Promo_Cromulons",
+            NewsPage::Mods => "UI_Promo_BatmanDay",
+        }
+    }
+
+    /// The port's words and pictures into `page`, a widget of `class()`, made once per modal.
+    fn fill(self, cx: &mut Cx<'_>, page: WidgetId) {
+        use crate::menu::custom_text as t;
+        let at = |cx: &Cx<'_>, n: &str| cx.view.tree().find_in(page, n);
+        let text = |cx: &mut Cx<'_>, n: &str, s: &str| {
+            let w = at(cx, n);
+            wd(cx, w).text = s.to_string();
+        };
+        let hide = |cx: &mut Cx<'_>, names: &[&str]| {
+            for n in names {
+                let w = at(cx, n);
+                wd(cx, w).vis = Vis::Collapsed;
+            }
+        };
+        let picture = |cx: &mut Cx<'_>, n: &str, tex: &str, [w, h]: [f64; 2]| {
+            let i = at(cx, n);
+            let x = wd(cx, i);
+            x.tex = Some(tex.to_string());
+            x.mid = None;
+            [x.brush_w, x.brush_h] = [w, h];
+        };
+        match self {
+            NewsPage::Holidays => {
+                // the Cromulons' heads, the desert's mountains and stage, the tag's timer icon
+                let art = ["CromulonHeadSmall_1", "CromulonHeadSmall_2", "CromulonHeadSmall_3", "CromulonHead"];
+                hide(cx, &art);
+                hide(cx, &["ScaleBox_3", "Stage", "Image_231"]);
+                // the challenge's two yellow lines under the headline (Hidden: the headline keeps its size)
+                let lines = at(cx, "HorizontalBox_2");
+                wd(cx, lines).vis = Vis::Hidden;
+                // the decorated stage over the whole page, in the place of the sky's colour and picture
+                hide(cx, &["ScaleBox_2"]);
+                picture(cx, "BackingColor", mvs_render::map_pictures::NEWS_HOLIDAYS, NEWS_PICTURE);
+                let b = at(cx, "BackingColor");
+                let x = wd(cx, b);
+                (x.color, x.brush_tint) = ([1.0; 4], [1.0; 4]);
+                text(cx, "ItemTypeLabel", t::NEWS_HOLIDAYS_TAG);
+                text(cx, "Header", t::NEWS_HOLIDAYS_HEADLINE);
+                text(cx, "RichTextBlock_328", t::NEWS_HOLIDAYS_NOTE);
+                // the text made a note at the page's foot, over the stage
+                let note = at(cx, "RichTextBlock_328");
+                let x = wd(cx, note);
+                x.v_align = VAlign::Bottom;
+                x.pad = Margin { t: 0.0, b: HOLIDAYS_NOTE_BOTTOM, ..x.pad };
+            }
+            NewsPage::Mods => {
+                picture(cx, "Icon", mvs_render::port_pictures::NEWS_MODS, NEWS_PICTURE);
+                let size = at(cx, "SizeBox_1");
+                let x = wd(cx, size);
+                [x.w_override, x.h_override] = MODS_TILE;
+                // the tile with its name out of the text's column, on the page's left, a little turned
+                let (tile, root) = (at(cx, "CapedCrusader"), at(cx, "Overlay_1"));
+                let t = cx.view.tree_mut();
+                t.remove(tile);
+                t.insert(root, tile, None);
+                let x = wd(cx, tile);
+                (x.h_align, x.v_align) = (HAlign::Left, VAlign::Center);
+                x.pad = MODS_TILE_PAD;
+                x.transform.angle = MODS_TILE_ANGLE;
+                x.transform.pivot = [0.5, 0.5];
+                let trim = at(cx, "QuadTypeSlant");
+                cx.visit::<Quadrilateral, _>(trim, |q, cx| q.update_color(cx, MODS_TRIM));
+                // the text's column across from the tile, and the halftone night blue where Batman's art was
+                let column = at(cx, "VerticalBox_1");
+                let x = wd(cx, column);
+                x.v_align = VAlign::Center;
+                x.pad = Margin { t: 0.0, b: MODS_TILE_PAD.b, ..x.pad };
+                let bg = at(cx, "Image_115");
+                let x = wd(cx, bg);
+                (x.tex, x.mid, x.color) = (None, None, MODS_PAGE);
+                text(cx, "titleLabel", t::NEWS_MODS_TILE);
+                text(cx, "TextBlock", t::NEWS_MODS_HEADLINE);
+                text(cx, "TextBlock_101", t::NEWS_MODS_LINE);
+                text(cx, "TextBlock_2", t::NEWS_MODS_NOTE);
+            }
+        }
+    }
 }
 
 /// The part of the page's width one thumbnail covers: the box's sizeContainer, 500 of the 1920 wide layout (the mip
@@ -48,18 +170,55 @@ fn promo_widget<'a>(b: &'a Bundle, cls: &str) -> Option<(&'a str, &'a str)> {
 }
 
 /// (the port's own) The thumbnails the main menu's promotions box draws (a promotion's PreDeterminedWidget class's
-/// Thumbnail). Held before the main menu's first frame.
+/// Thumbnail, else its small image). Held before the main menu's first frame.
 pub fn promo_pictures(b: &Bundle) -> Vec<String> {
     local_promotions(b)
         .iter()
-        .filter_map(|p| promo_widget(b, &p.pre_determined_widget).map(|(_, t)| t.to_string()))
+        .filter_map(|p| match promo_widget(b, &p.pre_determined_widget).filter(|_| p.page.is_none()) {
+            Some((_, t)) => Some(t.to_string()),
+            None => (!p.small_image_url.is_empty()).then(|| p.small_image_url.clone()),
+        })
         .collect()
 }
 
-/// (the port's own) The promotions the ticker shows: three of the build's own UI_PromoParent children named as
-/// PreDeterminedWidget, standing in for the backend's (the build waits for ClientHydraManager's PromotionsManager and
-/// its GetCachedPromotions, which never come without the backend).
+/// (the port's own) The holidays' card's picture on the box, and the one its page draws until its own
+/// (`map_pictures::NEWS_HOLIDAYS`, made on the player's machine) is there: the build's holiday promotion's thumbnail
+/// (UI_Promo_Winter2022's).
+pub fn holidays_base_picture(b: &Bundle) -> Option<String> {
+    let p = bundle_promotions(b).into_iter().find(|p| p.slug == "festiversus")?;
+    promo_widget(b, &p.pre_determined_widget).map(|(_, t)| t.to_string())
+}
+
+/// (the port's own) The promotions the ticker shows, the port's own news standing in for the backend's (the build
+/// waits for ClientHydraManager's PromotionsManager and its GetCachedPromotions, which never come without the
+/// backend): the holidays (the stages' Christmas decorations, and where they are turned off) and the mods the
+/// launcher adds, each on a page of the build's (`NewsPage`). Their cards on the box draw build pictures
+/// (`holidays_base_picture`, `MODS_CARD`). The build's own UI_PromoParent children (`bundle_promotions`) are not
+/// shown.
 pub fn local_promotions(b: &Bundle) -> Vec<Promotion> {
+    use crate::menu::custom_text as t;
+    let news = |slug: &str, title: &str, card: &str, page: NewsPage| Promotion {
+        slug: slug.to_string(),
+        pre_determined_widget: page.class().to_string(),
+        title_small: title.to_string(),
+        title: title.to_string(),
+        small_image_url: card.to_string(),
+        page: Some(page),
+        ..Promotion::default()
+    };
+    let holiday_card = holidays_base_picture(b).unwrap_or_default();
+    vec![
+        news("holidays", t::NEWS_HOLIDAYS_TITLE, &holiday_card, NewsPage::Holidays),
+        news("mods", t::NEWS_MODS_TITLE, MODS_CARD, NewsPage::Mods),
+    ]
+}
+
+/// (the port's own) The mods' card on the box: the build's maintenance promotion's thumbnail, a wrench on a gear.
+pub const MODS_CARD: &str =
+    "/Game/Panda_Main/UI/MainMenu/PromoTicker/Maintenance_Promo_Thumbnails.Maintenance_Promo_Thumbnails";
+
+/// Every promotion of the menu bundle.
+pub fn bundle_promotions(b: &Bundle) -> Vec<Promotion> {
     let Some(Value::Array(list)) = b.menu.as_ref().map(|m| &m.promotions) else { return Vec::new() };
     list.iter()
         .map(|p| Promotion {
@@ -281,13 +440,14 @@ impl PromoTickerItemSmall {
     }
 
     /// UpdateAppearance @333: with a PreDeterminedWidget, the image's loading look and LoadAssetClass of it (->
-    /// OnLoaded @978); else the title from TitleSmall, the loading look and DownloadImage(SmallImageUrl) (@500),
-    /// which the port cannot do (no backend): warned once, the item stays loading. A class that is not in the
-    /// bundle's promo widgets is warned and stays loading (a class that does not load: the cast @1081 fails).
-    /// Port: the class loads at once (the thumbnail is asked for and drawn when the renderer has it).
+    /// OnLoaded @978); else the title from TitleSmall, the loading look and DownloadImage(SmallImageUrl) (@500) ->
+    /// OnSuccess @54: thumbnail.SetBrushFromTextureDynamic(its texture, false), the loading look off. A class that is
+    /// not in the bundle's promo widgets is warned and stays loading (a class that does not load: the cast @1081
+    /// fails). Port: the class loads at once (the thumbnail is asked for and drawn when the renderer has it).
     fn update_appearance(&mut self, cx: &mut Cx<'_>) {
         let cls = self.promotion.pre_determined_widget.clone();
-        if !cls.is_empty() {
+        // (a page of the port's own: its card is its own, not its class's)
+        if !cls.is_empty() && self.promotion.page.is_none() {
             Self::toggle_image_loading(cx, true);
             let b = cx.view.bundle.clone();
             let Some((title, thumb)) = promo_widget(&b, &cls) else {
@@ -304,7 +464,29 @@ impl PromoTickerItemSmall {
         let t = self.promotion.title_small.clone();
         Self::update_title(cx, &t);
         Self::toggle_image_loading(cx, true);
-        warn_once("promodownload", "promo item: DownloadImage(SmallImageUrl) is not ported (no backend)");
+        // Deviation: no download (no backend): the port's own promotions name a picture of the port's own, drawn
+        // when the renderer has it.
+        let url = self.promotion.small_image_url.clone();
+        if url.is_empty() {
+            return;
+        }
+        // (a build texture, as on_loaded draws a class's Thumbnail: asked for now, its size kept when it is not
+        // square; else one of the port's own pictures, at its shape: the card shows the whole picture)
+        let b = cx.view.bundle.clone();
+        let info = b.textures.get(&url);
+        if info.is_some() {
+            cx.view.load_texture(&url);
+        }
+        let th = find(cx, "thumbnail");
+        let x = wd(cx, th);
+        x.tex = Some(info.map_or(url.as_str(), |t| t.entry()).to_string());
+        x.mid = None;
+        match info {
+            Some(t) if t.w != t.h => [x.brush_w, x.brush_h] = [f64::from(t.w), f64::from(t.h)],
+            Some(_) => {}
+            None => [x.brush_w, x.brush_h] = NEWS_PICTURE,
+        }
+        Self::toggle_image_loading(cx, false);
     }
 
     /// OnLoaded @978: the class's object (SpawnObject, cast to UI_PromoParent): Update Title(its Title),
@@ -346,16 +528,20 @@ impl Controller for PromoTickerItemSmall {}
 
 // ---------- UI_PromoTickerLarge (the modal promoTicker) ----------
 
+/// (the port's own) The size of the port's own news pictures (`mvs_render::map_pictures::NEWS_SIZE`, the Mods page's
+/// shot).
+const NEWS_PICTURE: [f64; 2] = [1600.0, 900.0];
+
 const L_BACK: u32 = 1;
 const L_BAR_CLICK: u32 = 2;
 const L_PAGE: u32 = 3;
 const R_POST_SHOW: u32 = 1;
 
 /// UI_PromoTickerLarge (a UI_ModalBase child): the promotions' titles on a section bar (Collapsed in its tree), the
-/// pips and the current promotion's PreDeterminedWidget in ContentPanel. The image downloader (PreConstruct @4479,
-/// OnImageReady), the analytics (Record UIFlow Event), the hydra promotion's look (@1558: title, description, the
-/// Purchase, Link and DeepLink buttons and the downloaded image; every promotion of the port has a widget, so it
-/// never shows) and those buttons' clicks are not ported.
+/// pips and the current promotion's PreDeterminedWidget in ContentPanel, or the hydra look of one without (its title,
+/// description and large picture). The image downloader (PreConstruct @4479; the port's own promotions name their
+/// pictures), the analytics (Record UIFlow Event) and the Purchase, Link and DeepLink buttons' clicks are not ported
+/// (no promotion of the port has their data).
 #[derive(Debug, Default)]
 pub struct PromoTickerLarge {
     base: ModalBase,
@@ -406,7 +592,13 @@ impl PromoTickerLarge {
                     Some(e) => e.1 = w,
                     None => self.widgets.push((cls.clone(), w)),
                 }
-                title.to_string()
+                match p.page {
+                    Some(page) => {
+                        page.fill(cx, w);
+                        p.title_small.clone()
+                    }
+                    None => title.to_string(),
+                }
             };
             self.section_bar_params.push(json!({
                 P_LABEL: { "CultureInvariantString": label },
@@ -445,14 +637,10 @@ impl PromoTickerLarge {
     /// (BPI_ModalInterface) @3980. Then UpdatingAppearance off (@4164).
     fn update_appearance(&mut self, cx: &mut Cx<'_>) {
         self.remove_all_pre_determined_widgets(cx);
-        let Some(p) = usize::try_from(self.current).ok().and_then(|i| self.promotions.get(i)).cloned() else {
-            // GetCurrentData of an index out of range: Array_Get's default Promotion, no widget
-            warn_once("promohydra", "promo ticker: a promotion without a widget (the hydra look) is not ported");
-            self.updating = false;
-            return;
-        };
+        // (GetCurrentData of an index out of range: Array_Get's default Promotion, no widget)
+        let p = usize::try_from(self.current).ok().and_then(|i| self.promotions.get(i)).cloned().unwrap_or_default();
         if p.pre_determined_widget.is_empty() {
-            warn_once("promohydra", "promo ticker: a promotion without a widget (the hydra look) is not ported");
+            self.hydra_look(cx, &p);
             self.updating = false;
             return;
         }
@@ -482,6 +670,37 @@ impl PromoTickerLarge {
             });
         }
         self.updating = false;
+    }
+
+    /// A promotion without a PreDeterminedWidget (@4121, then @2527 -> @1558): HydraData Visible, titleLabel and
+    /// descriptionLabel its Title and Description; Btn_Purchase, Btn_Link and Btn_DeepLink Hidden (it has no purchase,
+    /// action or deep link data: Conditional Visibility's false); the loading look on and the Image Downloader's
+    /// GetImage(LargeImageUrl) -> OnImageReady @4700: promoImage.SetBrushFromTextureDynamic(its texture, false) when
+    /// it is still the current promotion's, the loading look off and ImageLoadedAnim; then ChangeAnim (@2227).
+    // Deviation: no download (no backend): a promotion of the hydra look names a picture, there at once (drawn when
+    // the renderer has it). The port shows none: its own news has pages (`NewsPage`).
+    fn hydra_look(&mut self, cx: &mut Cx<'_>, p: &Promotion) {
+        let hd = find(cx, "HydraData");
+        wd(cx, hd).vis = Vis::Visible;
+        for (n, t) in [("titleLabel", &p.title), ("descriptionLabel", &p.description)] {
+            let l = find(cx, n);
+            wd(cx, l).text = t.clone();
+        }
+        for n in ["Btn_Purchase", "Btn_Link", "Btn_DeepLink"] {
+            let b = find(cx, n);
+            wd(cx, b).vis = Vis::Hidden;
+        }
+        Self::toggle_image_loading(cx, true);
+        let me = cx.w;
+        if !p.large_image_url.is_empty() {
+            let img = find(cx, "promoImage");
+            let x = wd(cx, img);
+            x.tex = Some(p.large_image_url.clone());
+            x.mid = None;
+            Self::toggle_image_loading(cx, false);
+            cx.view.play(me, "ImageLoadedAnim", false, 1.0);
+        }
+        cx.view.play(me, "ChangeAnim", false, 1.0);
     }
 
     /// RemoveAllPreDeterminedWidgets: from the last, each Collapsed, its RequestDismiss("", false) when it is a
@@ -679,5 +898,192 @@ impl Controller for PromoParent {
             let me = cx.w;
             cx.view.play(me, "AnimIn", false, 1.0);
         }
+    }
+}
+
+// ---------- UI_Promo_Winter2022 ----------
+
+/// UI_Promo_Winter2022, the Festiversus page: PostShow plays AnimIn and the two staggered entrances (@562-820).
+/// RequestDismiss is `PromoParent`'s.
+// Deviation: the date line, the Holiday Cookie Shop's text and its button, which PostShow focuses and whose click
+// opens UI_Event002_Shop, are hidden (the port has neither the event's shop nor its cookies); so is each tile's
+// unlock icon, the cookie price tag.
+#[derive(Debug, Default)]
+pub struct PromoWinter {
+    base: PromoParent,
+}
+
+impl PromoWinter {
+    pub fn make(_cx: &mut Cx<'_>) -> Box<dyn Controller> {
+        Box::new(PromoWinter { base: PromoParent { post_show_speed: Some(1.0), ..PromoParent::default() } })
+    }
+}
+
+impl Modal for PromoWinter {
+    fn pre_show(&mut self, cx: &mut Cx<'_>, id: &str) {
+        self.base.pre_show(cx, id);
+    }
+
+    fn post_show(&mut self, cx: &mut Cx<'_>, instructions: &str, extra_data: &str) {
+        self.base.post_show(cx, instructions, extra_data);
+        // (UI_StaggerEnter_Main moves the hidden text and button alone)
+        let me = cx.w;
+        let s = find(cx, "UI_StaggerEnter_Rewards");
+        cx.visit::<StaggerEnter, _>(s, |s, cx| s.play(cx, me, 1.0));
+    }
+
+    fn pre_dismiss(&mut self, cx: &mut Cx<'_>) {
+        self.base.pre_dismiss(cx);
+    }
+
+    fn post_dismiss(&mut self, cx: &mut Cx<'_>) {
+        self.base.post_dismiss(cx);
+    }
+
+    fn request_dismiss(&mut self, cx: &mut Cx<'_>, reason: &str, from_cancel: bool) {
+        self.base.request_dismiss(cx, reason, from_cancel);
+    }
+
+    fn get_modal_context(&self) -> String {
+        self.base.get_modal_context()
+    }
+}
+
+impl Controller for PromoWinter {
+    fn as_modal(&mut self) -> Option<&mut dyn Modal> {
+        Some(self)
+    }
+
+    fn on_initialized(&mut self, cx: &mut Cx<'_>) {
+        for n in ["Border_0", "descriptionContainer", "UI_ButtonMain"] {
+            let w = find(cx, n);
+            wd(cx, w).vis = Vis::Collapsed;
+        }
+    }
+}
+
+// ---------- UI_PromoEventItem ----------
+
+/// UI_PromoEventItem: a promotion page's tile.
+#[derive(Debug)]
+pub struct PromoEventItem;
+
+impl PromoEventItem {
+    pub fn make(_cx: &mut Cx<'_>) -> Box<dyn Controller> {
+        Box::new(PromoEventItem)
+    }
+}
+
+impl Controller for PromoEventItem {
+    /// PreConstruct @15-1630. The instances the port shows set no Associated Asset, Type, Cost Amount or Asset
+    /// Texture: the title is Title, labelType and costContainer are Collapsed, the picture is the Asset Icon.
+    fn pre_construct(&mut self, cx: &mut Cx<'_>) {
+        let p = cx.view.tree().props(cx.w).clone();
+        let color = |k: &str| p.get(k).map(rgba).unwrap_or_default();
+        let bg = find(cx, "imageBackground");
+        wd(cx, bg).color = color("Background Color");
+        let trim = if prop_bool(cx, "Trim Color From Rarity") {
+            rarity_color(prop_str(cx, "Rarity").rsplit("::").next().unwrap_or_default())
+        } else {
+            color("Custom Trim Color")
+        };
+        let slant = find(cx, "quadSlant");
+        cx.visit::<Quadrilateral, _>(slant, |q, cx| q.update_color(cx, trim));
+        let unlock = find(cx, "ClaimableIndicator_4");
+        wd(cx, unlock).vis = Vis::Collapsed;
+        let title = super::common::text(p.get("Title"));
+        let label = find(cx, "labelTitle");
+        let x = wd(cx, label);
+        x.text = title;
+        x.color = p.get("titleColor").and_then(|c| c.get("SpecifiedColor")).map(rgba).unwrap_or([1.0; 4]);
+        let title_bg = find(cx, "titleBG");
+        wd(cx, title_bg).color = color("titleBGColor");
+        let square = prop_bool(cx, "Is Square");
+        let size = find(cx, "sizeContainer");
+        wd(cx, size).h_override = if square { 330.0 } else { 240.0 };
+        let holder = find(cx, "titleContainer");
+        wd(cx, holder).transform.translation = [0.0, if square { 345.0 } else { 255.0 }];
+        for n in ["costContainer", "labelType"] {
+            let w = find(cx, n);
+            wd(cx, w).vis = Vis::Collapsed;
+        }
+        let icon = prop_str(cx, "Asset Icon");
+        let Some(path) = cx.view.bundle.material_path(&icon).map(str::to_string) else {
+            warn_once(&format!("promo icon {icon}"), &format!("promo tile: {icon} is not in the menu bundle"));
+            return;
+        };
+        let image = find(cx, "imageIcon");
+        let x = wd(cx, image);
+        x.mid = Some(Mid::of(&path));
+        x.tex = Some(path);
+    }
+}
+
+// ---------- UI_StaggerEnter ----------
+
+/// UI_StaggerEnter: its Widgets come in one after the other, each fading in from OffsetAdd over Enter Time, Stagger
+/// Delay after the last (no Reverse, ScaleAdd or Auto Play: nothing the port shows uses them).
+#[derive(Debug, Default)]
+pub struct StaggerEnter {
+    widgets: Vec<(WidgetId, [f64; 2])>,
+    /// The time since Play, and its Speed; None: not playing.
+    playing: Option<(f64, f64)>,
+}
+
+impl StaggerEnter {
+    /// The AutoPlayTimer between Play and DoPlay (@5240).
+    const WAIT: f64 = 0.1;
+
+    pub fn make(_cx: &mut Cx<'_>) -> Box<dyn Controller> {
+        Box::<StaggerEnter>::default()
+    }
+
+    /// Play(false, Speed) @5128, its Widgets found in `owner`: every widget's opacity 0, then DoPlay after the timer.
+    /// StoreHomeValues (DoPlay's first step) runs on the first Play alone, so a Play during another keeps the places.
+    pub fn play(&mut self, cx: &mut Cx<'_>, owner: WidgetId, speed: f64) {
+        if self.widgets.is_empty() {
+            let names: Vec<String> = cx
+                .view
+                .tree()
+                .props(cx.w)
+                .get("Widgets")
+                .and_then(Value::as_array)
+                .map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            // (they are beside this widget, in `owner`)
+            for n in names {
+                let w = cx.view.tree().find_in(owner, &n);
+                self.widgets.push((w, cx.view.tree().widget(w).transform.translation));
+            }
+        }
+        self.playing = Some((0.0, speed));
+        self.apply(cx, 0.0);
+    }
+
+    /// The widgets `t` seconds (at Speed 1) into the entrance (@1156-2547).
+    fn apply(&self, cx: &mut Cx<'_>, t: f64) {
+        let (enter, delay) = (prop_f64(cx, "Enter Time", 0.15), prop_f64(cx, "Stagger Delay", 0.15));
+        let add = cx.view.tree().props(cx.w).get("OffsetAdd").cloned().unwrap_or_default();
+        let add = ["X", "Y"].map(|k| add.get(k).and_then(Value::as_f64).unwrap_or(0.0));
+        for (i, &(w, home)) in self.widgets.iter().enumerate() {
+            let a = ((t - i as f64 * delay) / enter).clamp(0.0, 1.0);
+            // Ease(0, 1, a, EaseOut, 3)
+            let a = 1.0 - (1.0 - a) * (1.0 - a) * (1.0 - a);
+            let x = wd(cx, w);
+            x.opacity = a;
+            x.transform.translation = [home[0] + add[0] * (1.0 - a), home[1] + add[1] * (1.0 - a)];
+        }
+    }
+}
+
+impl Controller for StaggerEnter {
+    fn tick(&mut self, cx: &mut Cx<'_>, dt: f64) {
+        let Some((time, speed)) = self.playing else { return };
+        let time = time + dt;
+        let t = (time - Self::WAIT).max(0.0) * speed;
+        self.apply(cx, t);
+        let n = self.widgets.len().saturating_sub(1) as f64;
+        let total = prop_f64(cx, "Enter Time", 0.15) + n * prop_f64(cx, "Stagger Delay", 0.15);
+        self.playing = (t < total).then_some((time, speed));
     }
 }

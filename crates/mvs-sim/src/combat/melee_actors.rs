@@ -12,7 +12,7 @@ use crate::actors::projectile as prj;
 use crate::combat::HitPacket;
 use crate::combat::boxes::{
     self, CH_ALL, CH_DAMAGE, CH_HURT, CH_ITEM, CH_PAWN, CH_PROJ, WorldSphere, obj, seg_box_dist2, shape_over_box,
-    shape_over_capsule,
+    shape_over_capsule, shape_seg_dist2,
 };
 use crate::combat::buffs as buff;
 use crate::combat::elem;
@@ -22,6 +22,7 @@ use crate::combat::phases::{self, Active, SphereKey};
 use crate::combat::reflect;
 use crate::combat::spawned_hits as sh;
 use crate::consts as C;
+use crate::events::NotifyRef;
 use crate::fighter::FighterId;
 use crate::fighter::anim;
 use crate::fighter::common::{owner_team, warn_text};
@@ -34,6 +35,7 @@ use crate::world::World;
 use crate::world::items;
 use crate::world::spawning;
 use crate::world::stage_actors as sa;
+use mvs_data::fighter::NotifyTick;
 
 /// A Hitframe's hit-set key of a placed stage actor, less its index: apart from the fighters' ids, the spawned
 /// actors' 1000 + id and the items' -1 - id.
@@ -103,10 +105,13 @@ fn hurt_target(w: &World, pr: ProjectileId) -> bool {
 }
 
 /// `sphereMeets`: a sphere of a hit box (`hitSpheres`) against a sphere at (x, y) in the play plane of radius r.
-fn sphere_meets(s: &WorldSphere, x: Real, y: Real, r: Real) -> bool {
+pub(crate) fn sphere_meets(s: &WorldSphere, x: Real, y: Real, r: Real) -> bool {
     let rr = s.r + r;
     if s.bx.is_some() {
         return seg_box_dist2(s, x, y, 0.0, x, y, 0.0) <= rr * rr;
+    }
+    if s.seg.is_some() {
+        return shape_seg_dist2(s, x, y, 0.0, x, y, 0.0) <= rr * rr;
     }
     let (ex, ey, ez) = (s.x - x, s.y - y, s.z.unwrap_or(0.0));
     ex * ex + ey * ey + ez * ez <= rr * rr
@@ -149,11 +154,169 @@ fn ch_of(s: &WorldSphere) -> i32 {
 /// set, the actor's id + 1000); the entry rows and the stops (`entryStops`), then the dealer's dealt pass
 /// (@5617-5904) ahead of the direction.
 /// Not ported: the hitbox shapes are tested in the play plane; BaseKnockBack is without charge; the direction is
-/// `hits::fighter_base_dir`'s, without VelocityInsteadOfFacing and the socket and legacy vacuum steps behind it.
+/// `hits::actor_hit_dir`'s, without VelocityInsteadOfFacing.
 pub fn melee_projectile_test(w: &mut World, att: FighterId) {
     let mut pose: Pose = None;
     melee_projectile_test_with(w, att, &mut pose);
     put_pose(w, pose);
+}
+
+/// [`melee_projectile_test`] of one projectile. `at`: only the Hitframes on at that moment. False: the attacker has
+/// no pose.
+fn melee_one_projectile(
+    w: &mut World,
+    att: FighterId,
+    pr: ProjectileId,
+    pose: &mut Pose,
+    at: Option<SpawnMoment>,
+) -> bool {
+    let prr = ActorRef::Projectile(pr);
+    let p = w.actors.projectiles.get(pr).expect("a live projectile");
+    if p.dead {
+        return true;
+    }
+    let (hurt, grenade, has_elem) = (p.hurt_radius, p.grenade, p.elem.is_some());
+    let hr = if hurt > 0.0 && (grenade || hurt_target(w, pr)) { hurt } else { 0.0 };
+    // a buff's added sphere at the root
+    let br = if has_elem { elem::actor_hurt_sphere(w, prr) } else { 0.0 };
+    if hr <= 0.0 && br <= 0.0 {
+        return true;
+    }
+    let key = actor_key(w.actors.projectiles.get(pr).expect("a live projectile").seq);
+    let mut hc: Option<u8> = None;
+    let hs = phases::take_actives(w, att);
+    for h in hs.iter() {
+        if sh::dead(w, prr) || phases::hit_set_has(w, att, h.key, key) || at.is_some_and(|m| !on_at(w, att, h.key, m)) {
+            continue;
+        }
+        let Some(pv) = pose_of(w, att, pose) else {
+            phases::give_actives(w, hs);
+            return false;
+        };
+        // The HurtBox on its class's object type, the buff's AdditionalHurtBox on ProjectileDestructible.
+        let hcv = *hc.get_or_insert_with(|| if hr > 0.0 { actor_hurt_channel(w, prr) } else { 0 });
+        let chan = hcv | if br > 0.0 { CH_PROJ } else { 0 };
+        let mut spheres = phases::take_spheres(w);
+        phases::hit_spheres_into(w, att, &h.p, pv, chan, 0.0, Real::INFINITY, None, &mut spheres);
+        let pj = w.actors.projectiles.get(pr).expect("a live projectile");
+        let over = spheres
+            .iter()
+            .find(|s| {
+                let c = ch_of(s);
+                (hr > 0.0 && (c & i32::from(hcv)) != 0 && sphere_meets(s, prj::hurt_x(pj), prj::hurt_y(pj), hr))
+                    || (br > 0.0 && (c & i32::from(CH_PROJ)) != 0 && sphere_meets(s, pj.x, pj.y, br))
+            })
+            .cloned();
+        phases::give_spheres(w, spheres);
+        let Some(over) = over else { continue };
+        phases::hit_set_add(w, att, h.key, key);
+        if !entry_stops(w, att, &h.p, &over) {
+            continue;
+        }
+        // @5617-5904: the dealer's dealt pass with the projectile as Victim, ahead of the direction.
+        let q = buff::apply_dealt_damage_mods(w, att, prr, &h.p, true);
+        let pj = w.actors.projectiles.get(pr).expect("a live projectile");
+        let place = V2 { x: pj.x, y: pj.y };
+        let (ox, oy) = over.place();
+        let at = Some(V2 { x: ox, y: oy });
+        let (d, lv) = hits::actor_hit_dir(w, att, &q, q.knock_back_direction, place, at, None);
+        let q = hits::with_vacuum(q, lv.as_ref()); // @14980-15016
+        // @15158-15462: ReflectProjectiles -> the dealer's Comp_ReflectProjectile.ReflectProjectile(HitActor, the
+        // hit); reflect timing: ahead in the fighter pass, behind in detectProjectileHits.
+        fighter_hits_projectile(w, att, pr, &q, d.x, d.y, true, h.charged);
+    }
+    phases::give_actives(w, hs);
+    true
+}
+
+/// The point of the fighters' mesh ticks at which a spawn the port serves behind them happens in the build. The meshes
+/// tick in the fighters' order, behind every CMC and pawn tick; a mesh's notifies run ahead of its attached boxes'
+/// move to the new bones (FinalizeAnimationUpdate 142ca33e0: FinalizeBoneTransform dispatches the queued ones, then
+/// UpdateChildTransforms, then UpdateOverlaps; a BranchingPoint's come in the montage advance).
+#[derive(Clone, Copy, Debug)]
+pub struct SpawnMoment {
+    /// The fighter whose mesh ticks.
+    pub f: FighterId,
+    /// Its boxes have moved to the new bones (else its notifies run).
+    pub moved: bool,
+    /// The notify that spawns, `None` where it is not known.
+    pub n: Option<NotifyRef>,
+}
+
+/// The Hitframe at `key` of a fighter whose boxes have not moved is on at `m`: from before the step, or begun by a
+/// notify of the same mesh tick ahead of the one that spawns (the BranchingPoint ones, then the queued ones in order).
+/// Unverified: a Hitframe begun in the tick is off where the notify that spawns is not known or is another montage's
+/// of the same kind; two BranchingPoint notifies of one montage are taken to fire in index order (engine facts
+/// prove it for the queued dispatch only).
+/// Deviation: a Hitframe that ended in the step is off: a later fighter's is still on in the build, and so is the
+/// spawner's own queued one ending in this tick's dispatch when a BranchingPoint notify spawns (it fires in the
+/// advance, ahead of the NotifyEnd).
+fn on_at(w: &World, att: FighterId, key: i32, m: SpawnMoment) -> bool {
+    let Some(h) = w.fighter(att).montages.active_hits.get(&key) else { return false };
+    if anim::struck_open(w, att, h.n, h.attack_id) {
+        return true;
+    }
+    let Some(n) = m.n.filter(|_| att == m.f) else { return false };
+    let queued = |n| hits::notify_of(w, att, n).map(|x| x.tick == NotifyTick::Queued);
+    match (queued(h.n), queued(n)) {
+        (Some(false), Some(true)) => true,
+        (Some(a), Some(b)) => a == b && h.n.montage == n.montage && h.n.index < n.index,
+        _ => false,
+    }
+}
+
+/// The fighters' Hitframes that are on over a new projectile's HurtBox, begun in its FinishSpawningActor
+/// (DispatchBeginPlay 1427f4bb0: BeginPlay, then UpdateOverlaps; OnComponentBeginOverlap @7466 -> pfgDoDamage
+/// @7502). Each Hitframe's record of it (@5290) keeps the fighter's own test from hitting it again. At a
+/// [`SpawnMoment`] a fighter whose boxes have not moved yet is tested with the bones of the step's start at its
+/// moved root, with the Hitframes on by then; what its new bones meet begins in [`melee_mesh_begins`].
+/// Unverified: the order of the fighters, and of these against the other dealers' boxes (`spawn_hurt_begins`).
+pub fn melee_spawn_begins(w: &mut World, pr: ProjectileId) {
+    let moment = w.scratch.spawn_moment;
+    let all = crate::world::pawns::all_list(w);
+    let at = moment.and_then(|m| all.iter().position(|&f| f == m.f).map(|i| (i, m)));
+    for (j, &att) in all.iter().enumerate() {
+        if sh::dead(w, ActorRef::Projectile(pr)) {
+            break;
+        }
+        if phases::alive(w, att) && !w.fighter(att).montages.active_hits.is_empty() {
+            let old = at.filter(|&(i, m)| j > i || (j == i && !m.moved)).map(|(_, m)| m);
+            let mut pose: Pose = old.map(|_| {
+                let mut v = anim::take_pose(w);
+                if anim::struck_boxes(w, att, &mut v) {
+                    Some(v)
+                } else {
+                    anim::put_pose(w, v);
+                    None
+                }
+            });
+            melee_one_projectile(w, att, pr, &mut pose, old);
+            put_pose(w, pose);
+        }
+    }
+    crate::world::pawns::put_fighters(w, all);
+}
+
+/// The overlap update of fighter `att`'s mesh, behind its notifies, against the projectiles the request pass has
+/// spawned by then: where they spawned, launched, ahead of their first move.
+/// Deviation: a Hitframe begun in the tick has no test with the previous bones here (as in
+/// [`melee_projectile_test`]).
+pub fn melee_mesh_begins(w: &mut World, att: FighterId) {
+    if !phases::alive(w, att) || w.fighter(att).montages.active_hits.is_empty() {
+        return;
+    }
+    let outer = w.scratch.spawn_moment.replace(SpawnMoment { f: att, moved: true, n: None });
+    let mut pose: Pose = None;
+    let mut k = 0;
+    while let Some(pr) = w.actors.projectiles.nth(k) {
+        k += 1;
+        let new = w.actors.projectiles.get(pr).is_some_and(|p| p.seq >= w.scratch.requests_seq);
+        if new && !melee_one_projectile(w, att, pr, &mut pose, None) {
+            break;
+        }
+    }
+    put_pose(w, pose);
+    w.scratch.spawn_moment = outer;
 }
 
 /// [`melee_projectile_test`] with the attacker's pose, sampled at its first use.
@@ -164,65 +327,9 @@ fn melee_projectile_test_with(w: &mut World, att: FighterId, pose: &mut Pose) {
     let mut n = 0;
     while let Some(pr) = w.actors.projectiles.nth(n) {
         n += 1;
-        let prr = ActorRef::Projectile(pr);
-        let p = w.actors.projectiles.get(pr).expect("a live projectile");
-        if p.dead {
-            continue;
+        if !melee_one_projectile(w, att, pr, pose, None) {
+            return;
         }
-        let (hurt, grenade, has_elem) = (p.hurt_radius, p.grenade, p.elem.is_some());
-        let hr = if hurt > 0.0 && (grenade || hurt_target(w, pr)) { hurt } else { 0.0 };
-        // a buff's added sphere at the root
-        let br = if has_elem { elem::actor_hurt_sphere(w, prr) } else { 0.0 };
-        if hr <= 0.0 && br <= 0.0 {
-            continue;
-        }
-        let key = actor_key(w.actors.projectiles.get(pr).expect("a live projectile").seq);
-        let mut hc: Option<u8> = None;
-        let hs = phases::take_actives(w, att);
-        for h in hs.iter() {
-            if sh::dead(w, prr) || phases::hit_set_has(w, att, h.key, key) {
-                continue;
-            }
-            let Some(pv) = pose_of(w, att, pose) else {
-                phases::give_actives(w, hs);
-                return;
-            };
-            // The HurtBox on its class's object type, the buff's AdditionalHurtBox on ProjectileDestructible.
-            let hcv = *hc.get_or_insert_with(|| if hr > 0.0 { actor_hurt_channel(w, prr) } else { 0 });
-            let chan = hcv | if br > 0.0 { CH_PROJ } else { 0 };
-            let mut spheres = phases::take_spheres(w);
-            phases::hit_spheres_into(w, att, &h.p, pv, chan, 0.0, Real::INFINITY, None, &mut spheres);
-            let pj = w.actors.projectiles.get(pr).expect("a live projectile");
-            let over = spheres
-                .iter()
-                .find(|s| {
-                    let c = ch_of(s);
-                    (hr > 0.0 && (c & i32::from(hcv)) != 0 && sphere_meets(s, prj::hurt_x(pj), prj::hurt_y(pj), hr))
-                        || (br > 0.0 && (c & i32::from(CH_PROJ)) != 0 && sphere_meets(s, pj.x, pj.y, br))
-                })
-                .cloned();
-            phases::give_spheres(w, spheres);
-            let Some(over) = over else { continue };
-            phases::hit_set_add(w, att, h.key, key);
-            if !entry_stops(w, att, &h.p, &over) {
-                continue;
-            }
-            // @5617-5904: the dealer's dealt pass with the projectile as Victim, ahead of the direction.
-            let q = buff::apply_dealt_damage_mods(w, att, prr, &h.p, true);
-            let pj = w.actors.projectiles.get(pr).expect("a live projectile");
-            let d = hits::fighter_base_dir(
-                w,
-                att,
-                &q,
-                q.knock_back_direction,
-                V2 { x: pj.x, y: pj.y },
-                Some(V2 { x: over.x, y: over.y }),
-            );
-            // @15158-15462: ReflectProjectiles -> the dealer's Comp_ReflectProjectile.ReflectProjectile(HitActor, the
-            // hit); reflect timing: ahead in the fighter pass, behind in detectProjectileHits.
-            fighter_hits_projectile(w, att, pr, &q, d.x, d.y, true, h.charged);
-        }
-        phases::give_actives(w, hs);
     }
     let mut n = 0;
     while let Some(b) = w.actors.actors.nth(n) {
@@ -268,7 +375,8 @@ fn melee_projectile_test_with(w: &mut World, att: FighterId, pose: &mut Pose) {
                 continue;
             }
             let q = buff::apply_dealt_damage_mods(w, att, bref, &h.p, true); // @5617-5904
-            fighter_hits_actor(w, att, b, &q, V2 { x: met.x, y: met.y }, true, h.charged);
+            let (mx, my) = met.place();
+            fighter_hits_actor(w, att, b, &q, V2 { x: mx, y: my }, true, h.charged);
         }
         phases::give_actives(w, hs);
     }
@@ -367,6 +475,10 @@ fn hits_projectile(
         return;
     }
     let destroy = p.destroy_projectiles.unwrap_or(false);
+    // DamageAndLaunch @51: CanTakeDamage false ends the call (no HitBy either), only on a hit that reaches it.
+    if destroy && sh::cannot_take_damage(w, prr) {
+        return;
+    }
     let mut ally = team(w, att) == owner_team(w, prr);
     // DamageAndLaunch's CanBeHitBy (@659): DamageDisabled, FriendlyFire; false @718 -> @8047.
     if destroy {
@@ -502,8 +614,10 @@ fn melee_item_test_with(w: &mut World, att: FighterId, pose: &mut Pose) {
                 continue;
             }
             let q = buff::apply_dealt_damage_mods(w, att, ir, &h.p, true); // @5617-5904
-            let at = V2 { x: over.x, y: over.y };
-            let d = hits::fighter_base_dir(w, att, &q, q.knock_back_direction, V2 { x, y }, Some(at));
+            let (ox, oy) = over.place();
+            let at = V2 { x: ox, y: oy };
+            let (d, lv) = hits::actor_hit_dir(w, att, &q, q.knock_back_direction, V2 { x, y }, Some(at), None);
+            let q = hits::with_vacuum(q, lv.as_ref()); // @14980-15016
             // (the packet's X is UE Y, as meleeProjectileTest)
             fighter_hits_item(w, att, it, &q, -d.x, d.y, h.charged, true, at);
         }
@@ -569,6 +683,9 @@ fn hits_item(
             elem::actor_buff_signal(w, ir, ActorBuffSignal::HitByEnemy, Some(&arg));
         }
         return;
+    }
+    if sh::cannot_take_damage(w, ir) {
+        return; // DamageAndLaunch @51
     }
     let d = sh::can_be_hit_by_d(sh::comp(w, ir, "Comp_Actor_Destructible"));
     if !sa::can_be_hit_by(team(w, att), owner_t, d) {
@@ -869,18 +986,23 @@ fn melee_damage_box_test_with(w: &mut World, att: FighterId, pose: &mut Pose) {
             if !record_and_stops(w, att, h, key, &met) {
                 continue;
             }
+            if sh::cannot_take_damage(w, prr) {
+                continue; // DamageAndLaunch @51
+            }
             // CanBeHitBy @659: another team takes the damage; either team then gets DamageAndLaunch's HitByEnemy
             // @3723 / HitByAlly @8047 broadcast (a victim ApplyDamage destroyed gets none), the direction the
-            // attacker's (`hits::fighter_base_dir`). Between ApplyDamage and HitByEnemy the attacker's rumble
-            // (@3668). A refused hit with ForceKnockback (@8516 goto 3222) runs that tail after its HitByAlly, Hit
+            // attacker's (`hits::actor_hit_dir`), the hit's BaseKnockBack behind the legacy vacuum. Between
+            // ApplyDamage and HitByEnemy the attacker's rumble (@3668). A refused hit with ForceKnockback (@8516 goto 3222) runs that tail after its HitByAlly, Hit
             // false.
             let d = sh::can_be_hit_by_d(sh::comp(w, prr, "Comp_Actor_Destructible"));
             let ally = !sa::can_be_hit_by(team(w, att), owner_team(w, prr), d); // @659
             let q = buff::apply_dealt_damage_mods(w, att, prr, &h.p, true); // @5617-5904
             let x = w.actors.projectiles.get(pr).expect("a live projectile");
             let place = V2 { x: x.x, y: x.y };
-            let hit_at = V2 { x: met.x, y: met.y };
-            let dir = hits::fighter_base_dir(w, att, &q, q.knock_back_direction, place, Some(hit_at));
+            let (mx, my) = met.place();
+            let hit_at = V2 { x: mx, y: my };
+            let (dir, lv) = hits::actor_hit_dir(w, att, &q, q.knock_back_direction, place, Some(hit_at), None);
+            let q = hits::with_vacuum(q, lv.as_ref()); // @14980-15016
             let dmg = q.damage.unwrap_or(0.0) * w.fighter(att).charge.charge_dmg_mult;
             if !ally
                 && dmg != 0.0
@@ -995,10 +1117,16 @@ fn melee_actor_test_with(w: &mut World, att: FighterId, pose: &mut Pose) {
                 continue;
             }
             let q = buff::apply_dealt_damage_mods(w, att, bref, &h.p, true); // @5617-5904
+            // The legacy vacuum's BaseKnockBack (DamageAndLaunch reads no direction on a world actor).
+            let (mx, my) = met.place();
+            let at = V2 { x: mx, y: my };
+            // Unverified: a class without a place (`actor_place`) is taken at the hit's point.
+            let place = crate::actors::world_actor::actor_place(w, bref).map_or(at, |(x, y, _)| V2 { x, y });
+            let lv = hits::actor_hit_dir(w, att, &q, q.knock_back_direction, place, Some(at), None).1;
+            let q = hits::with_vacuum(q, lv.as_ref()); // @14980-15016
             let dmg = q.damage.unwrap_or(0.0) * w.fighter(att).charge.charge_dmg_mult;
             // (the attacker's rumble, DamageAndLaunch @3668, is actorDamageAndLaunch's)
             let t = team(w, att);
-            let at = V2 { x: met.x, y: met.y };
             if !sh::actor_damage_and_launch(w, b, t, &q, dmg, ActorRef::Fighter(att), Some(att), at, true) {
                 continue;
             }
@@ -1061,9 +1189,14 @@ fn melee_stage_actor_test_with(w: &mut World, att: FighterId, pose: &mut Pose) {
                 continue; // @4608
             }
             let q = buff::apply_dealt_damage_mods(w, att, bref, &h.p, true); // @5617-5904
+            // The legacy vacuum's BaseKnockBack (DamageAndLaunch reads no direction on a stage actor).
+            let (mx, my) = met.place();
+            let at = V2 { x: mx, y: my };
+            let place = sa::stage_actor_place(w, bref);
+            let lv = hits::actor_hit_dir(w, att, &q, q.knock_back_direction, place, Some(at), None).1;
+            let q = hits::with_vacuum(q, lv.as_ref()); // @14980-15016
             let dmg = q.damage.unwrap_or(0.0) * w.fighter(att).charge.charge_dmg_mult;
             let t = team(w, att);
-            let at = V2 { x: met.x, y: met.y };
             if !sa::stage_damage_and_launch(w, bref, t, &q, dmg, ActorRef::Fighter(att), Some(att), at, true) {
                 continue; // (its rumble @3668 too)
             }

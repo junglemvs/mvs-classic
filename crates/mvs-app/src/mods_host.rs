@@ -294,7 +294,7 @@ impl ModsHost {
         let stale = self.is_stale(store);
         // `Mods::dirty()` stays false once we checked the store directly above.
         self.mods.answered(self.mods.changes());
-        let view = self.mods.view(stale, self.worker.is_some(), !can_apply);
+        let view = self.mods.view(stale, self.worker.is_some());
         st.set_state(view, self.progress.clone(), can_apply);
     }
 }

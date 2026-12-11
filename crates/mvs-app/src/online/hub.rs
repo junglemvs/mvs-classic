@@ -154,6 +154,11 @@ pub struct OnlineHub {
     /// The party leader's 'open' this member has not followed yet: its modes, and until when it is held
     /// (`follow_open`).
     held_open: Option<(Vec<QueueMode>, f64)>,
+    /// (the port's own) The queue's texts that came while its session was not ready yet (before the core's
+    /// `server`), sent in order after the hello (`ready`): a relay drops a text to its queue core before the link
+    /// to it is up, which a session opened again within the relay's relink wait (5 s after the last one's bye, a
+    /// requeue after a match) is for that long, and a core takes no join before the hello.
+    queue_held: Vec<ClientMessage>,
     /// A match the session started with no other human, played as this game's alone (custom-pre-match.ts's
     /// `m.local`): its result and match.leave go at its end (`local_over`).
     pub local: Option<LocalMatch>,
@@ -202,8 +207,8 @@ pub struct OnlineHub {
     latch: LineLatch,
 }
 
-/// A local match of the session (no other human): whether it is a queue match (its result goes through the set's
-/// end) and its MapData name.
+/// A local match of the session (no other human): whether it is a queue match or a lobby match with a rematch vote
+/// (its result goes through the set's end) and its MapData name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalMatch {
     pub queue: bool,
@@ -448,6 +453,7 @@ impl OnlineHub {
             records: Vec::new(),
             open_queue: None,
             held_open: None,
+            queue_held: Vec::new(),
             profiles: Profiles::default(),
             fake: None,
             fake_lobbies: None,
@@ -988,6 +994,9 @@ impl OnlineHub {
         if !name.is_empty() {
             self.send_hello(name, false, now);
         }
+        for m in std::mem::take(&mut self.queue_held) {
+            self.send(&m);
+        }
     }
 
     fn send_hello(&mut self, name: String, claim: bool, now: f64) {
@@ -995,7 +1004,7 @@ impl OnlineHub {
         let icon = Some(self.prefs.icon.clone());
         // (the release's semver, as platform appVersion: the host core keeps only a bare version)
         let app = mvs_version::VERSION.to_owned();
-        // (epic, rtt and direct are the net service's to add)
+        // (epic, rtt and direct are the net service's to add; this game takes a lobby match's rematch vote)
         self.send(&ClientMessage::Hello {
             proto: PROTOCOL,
             name: name.clone(),
@@ -1004,6 +1013,7 @@ impl OnlineHub {
             epic: None,
             rtt: None,
             direct: None,
+            rematch: Some(true),
         });
         self.hello = Some(Hello { name, until: now + ANSWER_MS, claim });
     }
@@ -1039,6 +1049,7 @@ impl OnlineHub {
         self.playing = false;
         self.hello = None;
         self.lobby = None;
+        self.queue_held.clear();
         self.path = None;
         self.match_path = None;
         self.session_lost();
@@ -1293,8 +1304,8 @@ impl OnlineHub {
         if self.playing {
             return self.playing_as;
         }
-        if let Some(q) = self.queue_end.as_ref().filter(|q| !q.closed()) {
-            return match_status(Some(q.mode), 0, 0);
+        if let Some(mode) = self.queue_end.as_ref().filter(|q| !q.closed()).and_then(|q| q.mode) {
+            return match_status(Some(mode), 0, 0);
         }
         if let Some(f) = self.queue.as_ref().and_then(|q| q.found.as_ref()) {
             return match_status(Some(f.mode), 0, 0);
@@ -1407,6 +1418,7 @@ impl OnlineHub {
     /// Opens the game's session (the one open is left first). `asks`: its questions are shown.
     pub fn open(&mut self, target: SessionTarget, now: f64) {
         self.leave_session();
+        self.queue_held.clear();
         self.session_me.clear();
         self.queue_session = matches!(target, SessionTarget::Queue);
         self.playing = false;
@@ -1419,6 +1431,7 @@ impl OnlineHub {
     /// Leaves the session.
     pub fn close(&mut self) {
         self.leave_session();
+        self.queue_held.clear();
         self.client = None;
         self.target = None;
         self.queue_session = false;
@@ -1653,10 +1666,20 @@ impl OnlineHub {
     fn q_out(&mut self, out: Vec<QOut>) {
         for o in out {
             match o {
-                QOut::Send(m) => self.send(&m),
+                QOut::Send(m) => self.queue_send(m),
                 QOut::Say(s) => self.party_cmd(PartyCmd::Say(s)),
                 QOut::Screen(e) => self.events.push(OnlineEvent::PreMatch(e)),
             }
+        }
+    }
+
+    /// A text of the queue to its session's core: held while the session is open but not ready (`queue_held`).
+    fn queue_send(&mut self, m: ClientMessage) {
+        let waits = self.fake.is_none() && self.client.as_ref().is_some_and(|c| c.open && !c.ready);
+        if waits {
+            self.queue_held.push(m);
+        } else {
+            self.send(&m);
         }
     }
 
@@ -1678,6 +1701,7 @@ impl OnlineHub {
                 weather: mvs_protocol::weather::Weather::DEFAULT,
                 watcher: None,
                 highlights: mvs_protocol::online::Highlights::default(),
+                vote: false,
             },
             queue: Some(mode),
         });
@@ -1716,6 +1740,7 @@ impl OnlineHub {
                 pm.lock(p, l)
             }
             PreMatchCmd::PerksLocked(perks) => pm.perks(&perks),
+            PreMatchCmd::PerksPreviewed(perks) => pm.perk_preview(&perks),
             // the leader's Back to Lobby: the server ends it for the others (pm.end); the screen's own kicks: out
             PreMatchCmd::BackToLobby | PreMatchCmd::Kick => {
                 self.attached = false;
@@ -1744,6 +1769,7 @@ impl OnlineHub {
             PreMatchCmd::StartMatchmaking => q.start_matchmaking(now, &mut out),
             PreMatchCmd::CancelMatchmaking => q.cancel_matchmaking(&mut out),
             PreMatchCmd::PerksLocked(perks) => QueueSession::perks_locked(&perks, &mut out),
+            PreMatchCmd::PerksPreviewed(perks) => q.perks_previewed(&perks, &mut out),
             PreMatchCmd::BackToLobby | PreMatchCmd::Kick => {
                 q.live = false;
                 self.end_queue();
@@ -1793,6 +1819,7 @@ impl OnlineHub {
                     PreMatchEvent::PlayersReady { picks, map }
                 }
                 Kept::Ready { slot } => PreMatchEvent::ReadyPerks { account: id(slot) },
+                Kept::PerkPreview { slot, perks } => PreMatchEvent::PerksPreviewed { account: id(slot), perks },
                 Kept::Start(m) => {
                     let perks = m.perks.clone();
                     start = Some(*m);
@@ -1821,6 +1848,12 @@ impl OnlineHub {
             if let Some(mode) = queue {
                 // (the rematch's set goes on: a new end session for its next game)
                 self.queue_end = Some(NetQueueEnd::new(mode, &mut self.hub));
+            } else if s.vote {
+                // (the port's own) a lobby match with a rematch vote: its end session, as a queue set's game
+                self.queue_end = Some(NetQueueEnd::lobby(s.setup.team_style, &mut self.hub));
+            } else {
+                // (a lobby match with none: no set's end follows it)
+                self.queue_end = None;
             }
             self.start(NetMatchStart { start: s, queue });
         }
@@ -1858,8 +1891,8 @@ impl OnlineHub {
     }
 
     /// The queue set a results screen shows (main.ts's queueEnd while open; None: not a queue match's end): its mode
-    /// and team style.
-    pub fn eog_queue(&self) -> Option<(QueueMode, u8)> {
+    /// (None: (the port's own) a lobby match's with a rematch vote) and team style.
+    pub fn eog_queue(&self) -> Option<(Option<QueueMode>, u8)> {
         self.queue_end.as_ref().filter(|q| !q.closed()).map(|q| (q.mode, q.team_style))
     }
 
@@ -2277,6 +2310,65 @@ mod tests {
         assert!(h.hub.current.as_ref().is_some_and(|c| c.ended == Some((PmEndWhy::Error, String::new()))));
     }
 
+    /// (the port's own) A lobby match whose match.start has `vote` gets a set's end session as a queue match's: its
+    /// vote sent, the votes and the set heard, the rematch's lobby pm.begin taken as its next match; one without
+    /// `vote` has none.
+    #[test]
+    fn a_lobby_match_with_a_vote_ends_as_a_set_and_takes_its_rematch() {
+        let (mut h, w) = hub();
+        h.run(OnlineCmd::Open(SessionTarget::Host), &|_| None, 0.0);
+        w.borrow_mut().events = vec![
+            NetEvent::Opened { code: "r-1".into(), me: "a".into(), chosen: true, on: SessionOn::Relay },
+            msg(&ServerMessage::Server { proto: PROTOCOL, name: "core".into() }),
+        ];
+        h.frame(prefs(true), 10.0);
+        assert!(sent(&w).iter().any(|t| t.contains(r#""t":"hello""#) && t.contains(r#""rematch":true"#)));
+        let begin = |id: &str, rematch: bool| {
+            let mut b = serde_json::json!({ "t": "pm.begin", "id": id, "kind": "lobby", "mode": null,
+                "teamStyle": 0, "map": "", "me": 0, "players": [
+                    { "id": "a", "name": "Ann", "team": 0, "character": "", "skin": "", "bot": false },
+                    { "id": "b", "name": "Bob", "team": 1, "character": "", "skin": "", "bot": false },
+                ] });
+            if rematch {
+                b["rematch"] = serde_json::json!({ "game": 2, "wins": [1, 0] });
+            }
+            NetEvent::Msg(b.to_string())
+        };
+        let start = |id: &str, vote: bool| {
+            let s = serde_json::json!({ "t": "match.start", "seed": 1, "slot": 0, "usernames": ["Ann", "Bob"],
+                "map": "map_a", "match": id, "perks": [[], []], "vote": vote,
+                "setup": { "teamStyle": 0, "players": [{ "bot": false }, { "bot": false }] } });
+            NetEvent::Msg(s.to_string())
+        };
+        let mut t = 20.0;
+        let mut started = |h: &mut OnlineHub, id: &str, rematch: bool, vote: bool| {
+            w.borrow_mut().events = vec![begin(id, rematch)];
+            h.frame(prefs(true), t);
+            h.run(OnlineCmd::PreMatch(PreMatchCmd::ScreenUp), &|_| None, t);
+            w.borrow_mut().events = vec![start(id, vote)];
+            h.frame(prefs(true), t + 1.0);
+            t += 10.0;
+            assert!(h.started.take().is_some(), "{id} started");
+        };
+        started(&mut h, "pm1", false, false);
+        assert!(h.eog_queue().is_none(), "no vote: no set's end");
+        started(&mut h, "pm2", false, true);
+        assert_eq!(h.eog_queue(), Some((None, 0)), "a lobby set's end");
+        h.run(OnlineCmd::Vote(true), &|_| None, 50.0);
+        assert!(sent(&w).iter().any(|t| t == r#"{"t":"match.vote","yes":true}"#));
+        w.borrow_mut().events = vec![
+            msg(&ServerMessage::MatchVotes { slot: 0, yes: true }),
+            msg(&ServerMessage::MatchVotes { slot: 1, yes: true }),
+            msg(&ServerMessage::MatchSet { rematch: true, wins: vec![1, 0], game: 1 }),
+            begin("pm3", true),
+        ];
+        h.frame(prefs(true), 60.0);
+        let v = h.queue_end.as_ref().expect("the set's end").view().clone();
+        assert_eq!(v.votes, [(0, true), (1, true)]);
+        assert!(v.set.as_ref().is_some_and(|s| s.rematch) && v.rematch_begun, "{v:?}");
+        assert!(h.pending_pre_match().is_some_and(|b| b.rematch.is_some()), "the rematch's pre-match");
+    }
+
     #[test]
     fn a_pm_path_is_handed_again_to_a_screen_that_comes_up_after_it() {
         let (mut h, w) = hub();
@@ -2627,6 +2719,53 @@ mod tests {
         // (the Lab left another way: out of the queue)
         assert_eq!(h.lab_return(start + 6000.0), LabReturn::None);
         assert!(h.queue.is_none());
+    }
+
+    /// A queue opened again right after a match (PLAY AGAIN, the main menu's queue, a lobby left for the queue) is a
+    /// new session, which on a relay links to its queue core only once the relay's relink wait after the old one's bye
+    /// is over: a lock meanwhile holds its join until the core's `server`, then the hello goes first and the join
+    /// after it, as the core takes them.
+    #[test]
+    fn a_requeue_holds_its_join_until_the_new_session_is_ready() {
+        let ready = |n: u32| {
+            vec![
+                NetEvent::Opened { code: String::new(), me: "p1".into(), chosen: true, on: SessionOn::Relay },
+                msg(&ServerMessage::Server { proto: PROTOCOL, name: format!("core {n}") }),
+            ]
+        };
+        let pick = || mvs_ui::menu::online::NetPick { character: "shaggy".into(), skin: String::new() };
+        for first in [SessionTarget::Queue, SessionTarget::Host] {
+            let (mut h, w) = hub();
+            h.frame(prefs(true), 0.0);
+            // the set's (or the lobby's) session, open and ready
+            h.run(OnlineCmd::Open(first), &|_| None, 0.0);
+            w.borrow_mut().events = ready(1);
+            h.frame(prefs(true), 10.0);
+            assert!(h.client.as_ref().is_some_and(|c| c.ready));
+            // the queue at once: the old session left, a new one asked for
+            h.run(OnlineCmd::Queue { modes: vec![QueueMode::OneVOne] }, &|_| None, 20.0);
+            assert!(h.queue_session && h.client.as_ref().is_some_and(|c| c.open && !c.ready));
+            let before = sent(&w).len();
+            h.run(OnlineCmd::PreMatch(PreMatchCmd::ScreenUp), &|_| None, 30.0);
+            h.run(OnlineCmd::PreMatch(PreMatchCmd::LocalLocked(pick())), &|_| None, 40.0);
+            h.run(OnlineCmd::PreMatch(PreMatchCmd::StartMatchmaking), &|_| None, 50.0);
+            assert!(h.queue.as_ref().is_some_and(|q| q.searching));
+            assert_eq!(sent(&w).len(), before, "nothing goes out before the new session is ready");
+            // the old session's close, then the new one's open and its core's server (the relink wait over)
+            let mut e = vec![NetEvent::Closed(ClosedWhy::Left)];
+            e.extend(ready(2));
+            w.borrow_mut().events = e;
+            h.frame(prefs(true), 5000.0);
+            let out = sent(&w)[before..].to_vec();
+            let at = |t: &str| out.iter().position(|m| m.contains(&format!(r#""t":"{t}""#)));
+            let (hello, join) = (at("hello"), at("queue.join"));
+            assert!(hello.is_some() && join.is_some() && hello < join, "the hello, then the join: {out:?}");
+            assert_eq!(out.iter().filter(|m| m.contains(r#""t":"queue.join""#)).count(), 1, "one join: {out:?}");
+            // the core's answer starts the search
+            w.borrow_mut().events = vec![msg(&ServerMessage::QueueState { on: true, why: None, name: None })];
+            let v = h.frame(prefs(true), 5100.0);
+            assert!(v.events.contains(&OnlineEvent::PreMatch(PreMatchEvent::MatchmakingStarted)));
+        }
     }
 
     /// The main menu is never up while queued, as in the build (the queue lives on the pre-match screen or in the

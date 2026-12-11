@@ -16,7 +16,8 @@
 
 use std::any::Any;
 
-use mvs_protocol::lobby_rules::{BOT_DIFFICULTY_EXPERT, LobbyPlayer, LobbyStyle};
+use mvs_protocol::lobby_rules::{BOT_DIFFICULTY_EXPERT, LobbyPlayer, LobbyRules, LobbyStyle, MatchShape};
+use mvs_protocol::weather::{SkyPick, TimePick, Weather};
 use serde_json::{Value, json};
 
 use super::super::screens::lab_selectors::{LabCharacterSelector, LabSkinSelector};
@@ -29,6 +30,7 @@ use super::controls::interactor::{self, batch_set_context, batch_set_scroll_box}
 use super::controls::tooltip::{TooltipTarget, tooltip_params};
 use super::controls::{bind, find, focus_frame, slot_z_order, wd};
 use super::custom_settings::{CustomGameSettings, LobbyView, SettingsPage, experimental_page, room_page, wheel_page};
+use super::dialogs::SetUsername;
 use super::home::Homescreen;
 use super::lobby_chat::{self, ChatAction, LobbyChat};
 use super::lobby_spectator::{LobbySpectator, MIN_SLOTS, SLOT_PADDING};
@@ -920,6 +922,23 @@ impl Controller for CustomGameTeam {
 #[derive(Debug, Default)]
 pub struct CustomGameMapThumbnail {
     pub map_data: Option<MapInfo>,
+    /// (the port's own) The leader's weather pick of the map: a second line of the tip (`weather_tip`).
+    pub weather: Weather,
+}
+
+/// (the port's own) A thumbnail's tip: the map's name, and under it the leader's weather pick when it is not the
+/// map's own.
+pub fn weather_tip(name: &str, weather: Weather) -> String {
+    let ix = |ids: &[&str], id: &str| ids.iter().position(|x| *x == id).unwrap_or(0);
+    let time = ix(&TimePick::ALL.map(TimePick::id), weather.time.id());
+    let sky = ix(&SkyPick::ALL.map(SkyPick::id), weather.sky.id());
+    match custom_text::weather_line(time, sky) {
+        line if line.is_empty() => name.to_string(),
+        line => format!(
+            "{name}
+{line}"
+        ),
+    }
 }
 
 impl CustomGameMapThumbnail {
@@ -941,7 +960,7 @@ impl Controller for CustomGameMapThumbnail {
         wd(cx, label).text = m.data.display_name.clone();
         // @590-897: Offset (45, 45), Center
         let tt = find(cx, "UI_TooltipTarget");
-        let name = m.data.display_name.clone();
+        let name = weather_tip(&m.data.display_name, self.weather);
         cx.visit::<TooltipTarget, _>(tt, |t, _| t.params = tooltip_params(&name, true, 45.0, 45.0, 10));
         cx.view.load_texture(&m.data.texture); // SetBrushFromSoftTexture
         let icon = find(cx, "mapIcon");
@@ -955,8 +974,34 @@ impl Controller for CustomGameMapThumbnail {
 
 /// The owner of the pictures the lobby holds ahead.
 const PICTURES_LOBBY: &str = "lobby";
-/// EMapRotation names of the three custom rotations: the maps the lobby picks from.
+/// EMapRotation names of the three custom rotations: the maps the lobby's picker shows (the lobby's style says which
+/// of them are available: `lobby_map_fits`).
 const LOBBY_MAP_ROTATIONS: [&str; 3] = ["CustomSolos", "CustomDuos", "CustomFreeForAll"];
+
+/// Whether the lobby's map picker makes the MapData `map` available to a lobby of `style` (`Bundle::map_fits`): Free
+/// For All, CustomFreeForAll's maps; Versus, those of either split's match (1 vs 1 or teams).
+/// Deviation: the build's lobby has a style per split (1 vs 1: CustomSolos, 2 vs 2: CustomDuos); the port's Versus
+/// takes both, and its start draws from those that fit the split it starts with (`map_plays`).
+pub fn lobby_map_fits(bundle: &crate::Bundle, map: &str, style: LobbyStyle) -> bool {
+    use mvs_sim::setup::TeamStyle;
+    match style {
+        LobbyStyle::Versus => bundle.map_fits(map, TeamStyle::OneVsOne) || bundle.map_fits(map, TeamStyle::TwoVsTwo),
+        LobbyStyle::FreeForAll => bundle.map_fits(map, TeamStyle::FreeForAll),
+    }
+}
+
+/// Whether the MapData `map` holds the lobby's match of `shape` (`LobbyRules::match_maps`): its rotation holds the
+/// match's team style (`Bundle::map_fits`) and, for a big match, its stage has a start for each player
+/// (`Bundle::map_holds_big`).
+pub fn map_plays(bundle: &crate::Bundle, map: &str, shape: MatchShape) -> bool {
+    use mvs_sim::setup::TeamStyle;
+    let style = match shape.team_style {
+        mvs_protocol::setup::ONE_VS_ONE => TeamStyle::OneVsOne,
+        mvs_protocol::setup::TWO_VS_TWO => TeamStyle::TwoVsTwo,
+        _ => TeamStyle::FreeForAll,
+    };
+    bundle.map_fits(map, style) && (!shape.big || bundle.map_holds_big(map, style))
+}
 /// How far a lobby scroll box's clip reaches past its sides: room for a hover outline.
 const CLIP_BLEED: f64 = 16.0;
 const LOBBY_DROPS: [&str; 4] = ["UI_DropGameMode", "UI_DropRingouts", "UI_DropTime", "UI_DropMatches"];
@@ -989,6 +1034,9 @@ const G_SPEC_INVITE: u32 = 21;
 const G_SPEC_KICK: u32 = 22;
 const G_SPEC_PROMOTE: u32 = 23;
 const G_MAPS_CANCELED: u32 = 24;
+/// (the port's own) The name pencil beside the title, and the name box's answer.
+const G_GAME_NAME: u32 = 25;
+const G_NAME_ENTERED: u32 = 26;
 /// The Game target's keys of the two switch buttons' labels (spec 55 section 5).
 const KEY_JOIN_SPECTATORS: &str = "84F484F74EE15D116732858CAC064148";
 const KEY_JOIN_PLAYERS: &str = "1EA53EC9462B23A7BF042AAFCEA8B711";
@@ -1016,6 +1064,12 @@ const R_SHOW_CODE: u32 = 4;
 // the code button: CODE_TEXT is the port's own (asked for by the user)
 const CODE_ICON: &str = "ui_icons_hyperlink";
 const SETTINGS_ICON: &str = "ui_icons_settings";
+const NAME_ICON: &str = "ui_icons_edit";
+/// (the port's own) The name pencil's square side (profile.rs's rename button's).
+const NAME_SIZE: f64 = 64.0;
+const NAME_MODAL: &str = "lobbyName";
+/// (the port's own) A game's name of up to this many characters shows at the title's own size; a longer one shrinks.
+const TITLE_FULL: usize = 15;
 const CODE_BUTTON_H: f64 = 72.0;
 /// (the port's own) The room code button's icon (the port's own pictures, the build having no eye): the eye struck
 /// through while the code is masked, open while shown.
@@ -1054,6 +1108,15 @@ pub struct CustomGame {
     /// (the port's own) The code is shown, not masked: off each time the lobby opens.
     code_shown: bool,
     settings_button: Option<WidgetId>,
+    /// (the port's own) The leader's GAME NAME button, left of the settings button.
+    name_button: Option<WidgetId>,
+    /// (the port's own) The title the header shows now (the game's name, or the page's own title), and the page's
+    /// own title.
+    title_shown: Option<String>,
+    page_title: String,
+    page_title_size: f64,
+    /// (the port's own) The GAME NAME button as last shown.
+    name_shown: Option<bool>,
     /// (the port's own) The connection line left of the room code's buttons.
     link_line: Option<LinkLine>,
     /// (the port's own) The lobby is local as the controls last showed it (None: not shown yet).
@@ -1092,6 +1155,11 @@ impl CustomGame {
             code_view: None,
             code_shown: false,
             settings_button: None,
+            name_button: None,
+            title_shown: None,
+            page_title: String::new(),
+            page_title_size: 0.0,
+            name_shown: None,
             link_line: None,
             local_shown: None,
             chat: None,
@@ -1310,6 +1378,79 @@ impl CustomGame {
             TOP_GAP,
             G_ROOM_SETTINGS,
         ));
+    }
+
+    /// (the port's own) The leader's pencil after the header's title (profile.rs's rename button's make), shown to
+    /// the leader of an online lobby: the top row keeps its room only for the code, however long a relay's code is.
+    fn add_name_button(&mut self, cx: &mut Cx<'_>) {
+        let w = MenuView::create(cx, "UI_ButtonSecondary");
+        let header = find(cx, "WBP_MenuHeader");
+        let row = cx.view.tree().find_in(header, "CollectionHomeHeader");
+        let t = cx.view.tree_mut();
+        t.set_prop(w, "buttonLabel", json!({ "CultureInvariantString": "" }));
+        t.set_prop(w, "Tooltip", json!({ "CultureInvariantString": custom_text::GAME_NAME }));
+        t.set_prop(w, "icon", json!(NAME_ICON));
+        t.set_prop(w, "IconSizeW", json!(40));
+        t.set_prop(w, "IconSizeH", json!(40));
+        t.set_prop(w, "OverrideSize", json!({ "X": NAME_SIZE, "Y": NAME_SIZE }));
+        t.set_prop(w, "LabelPadding", json!({ "Left": 0, "Top": 0, "Right": 0, "Bottom": 0 }));
+        {
+            let x = wd(cx, w);
+            x.name = "LobbyNameButton".to_string();
+            x.h_align = HAlign::Left;
+            x.v_align = VAlign::Center;
+            x.fill = 0.0;
+            x.pad = Margin { l: TOP_GAP, ..Margin::default() };
+            x.vis = Vis::Collapsed;
+        }
+        MenuView::add_child(cx, row, w, None);
+        let h = Handler { owner: cx.w, id: G_GAME_NAME };
+        cx.visit::<ButtonSecondary, _>(w, |b, _| b.on_click.add(h));
+        self.name_button = Some(w);
+    }
+
+    /// (the port's own) The header's title is the game's name while it has one (every member sees it), else the page's
+    /// own title; the name pencil after it is the leader's alone.
+    fn show_title(&mut self, cx: &mut Cx<'_>) {
+        // (the header is touched only when the game's name changes: `title_shown` is the name last drawn)
+        if self.title_shown.as_deref() != Some(self.lobby().rules().name.as_str()) {
+            let name = self.lobby().rules().name.clone();
+            let header = find(cx, "WBP_MenuHeader");
+            let pt = cx.view.tree().find_in(header, "txt_PageTitle");
+            if self.title_shown.is_none() {
+                self.page_title = wd(cx, pt).text.clone();
+                self.page_title_size = wd(cx, pt).font_size;
+            }
+            // (a long name shrinks so that the widest letters end before the top buttons)
+            let units = name.encode_utf16().count();
+            let shrink = if units > TITLE_FULL { TITLE_FULL as f64 / units as f64 } else { 1.0 };
+            let t = wd(cx, pt);
+            t.font_size = (self.page_title_size * shrink).floor();
+            t.text = if name.is_empty() { self.page_title.clone() } else { name.clone() };
+            self.title_shown = Some(name);
+        }
+        if let Some(b) = self.name_button {
+            let has_code = self.lobby().net().is_some_and(|n| !n.code().is_empty());
+            let on = self.lobby().am_i_leader() && has_code && !self.local();
+            if self.name_shown != Some(on) {
+                self.name_shown = Some(on);
+                wd(cx, b).vis = if on { Vis::Visible } else { Vis::Collapsed };
+                let i = cx.view.tree().find_in(b, "UI_Interactor");
+                interactor::set_interactable(cx, i, on);
+            }
+        }
+    }
+
+    /// (the port's own) The box of the game's name, over the lobby.
+    fn show_name_box(&mut self, cx: &mut Cx<'_>) {
+        if !self.lobby().am_i_leader() {
+            return;
+        }
+        let current = format!("name:{}", self.lobby().rules().name);
+        let title = custom_text::GAME_NAME_TITLE;
+        let Some(b) = Manager::show_modal(cx, "UI_SetUsername", NAME_MODAL, title, &current) else { return };
+        let me = cx.w;
+        cx.visit::<SetUsername, _>(b, |b, _| b.code_entered.add(Handler { owner: me, id: G_NAME_ENTERED }));
     }
 
     /// (the port's own) The connection line under the page's title: one row of runs (the state, what the lobby is
@@ -1751,6 +1892,7 @@ impl CustomGame {
     fn on_event(&mut self, cx: &mut Cx<'_>, e: LobbyEvent) {
         match e {
             LobbyEvent::LobbyStarted => {
+                self.keep_fitting_maps(cx);
                 self.update_teams(cx);
                 self.update_start_match_enabled(cx);
                 self.update_is_leader(cx);
@@ -1760,6 +1902,7 @@ impl CustomGame {
                 self.update_start_match_enabled(cx);
             }
             LobbyEvent::TeamStyleUpdated(style) => {
+                self.keep_fitting_maps(cx);
                 self.update_ringouts(cx, Some(style == LobbyStyle::FreeForAll));
                 let d = Self::drop_menu(cx, "UI_DropGameMode");
                 cx.visit::<DropMenu, _>(d, |d, cx| d.set_active_by_id(cx, style.id()));
@@ -1971,7 +2114,7 @@ impl CustomGame {
                 list.extend(v);
             }
         }
-        for b in [self.code_button, self.code_view, self.settings_button].into_iter().flatten() {
+        for b in [self.code_button, self.code_view, self.settings_button, self.name_button].into_iter().flatten() {
             list.push(cx.view.tree().find_in(b, "UI_Interactor"));
         }
         if let Some(c) = &self.chat {
@@ -2242,21 +2385,40 @@ impl CustomGame {
         }
     }
 
-    /// (the port's own) The enabled maps the lobby's match may draw from: every one, or for a big match (more than
-    /// four players) the ones whose stage holds it (`Bundle::map_holds_big`).
+    /// The enabled maps the lobby's match may draw from: those in the custom rotation of the match's team style
+    /// (`Bundle::map_fits`: a Versus lobby's split decides it, so a pick for 1 vs 1 can stop fitting as players
+    /// join), and (the port's own) for a big match (more than four players) whose stage holds it
+    /// (`Bundle::map_holds_big`).
     fn start_maps(&self, cx: &Cx<'_>) -> Vec<String> {
         let bundle = &cx.view.bundle;
-        self.lobby().rules().match_maps(&|m, s| {
-            let style = match s {
-                LobbyStyle::Versus => mvs_sim::setup::TeamStyle::TwoVsTwo,
-                LobbyStyle::FreeForAll => mvs_sim::setup::TeamStyle::FreeForAll,
-            };
-            bundle.map_holds_big(m, style)
-        })
+        self.lobby().rules().match_maps(&|m, s| map_plays(bundle, m, s))
+    }
+
+    /// (the port's own) The leader's game sends the enabled maps the lobby's style makes available (`lobby_map_fits`)
+    /// where some are not: after a team style change (a Free For All drops the 1 vs 1 maps), and as the lobby starts
+    /// (a lobby made before this rule). None left: the lobby's first map (`LobbyRules::default`), when it fits.
+    /// Each kept map keeps its weather pick.
+    /// Unverified: the build's lobby leaves the maps to the backend (SetTeamStyle sends the style alone), whose
+    /// rule is not in the build.
+    fn keep_fitting_maps(&mut self, cx: &Cx<'_>) {
+        let Some(l) = self.lobby.as_ref().filter(|l| l.am_i_leader()) else { return };
+        let style = l.team_style();
+        let bundle = &cx.view.bundle;
+        let enabled = l.enabled_maps();
+        let mut kept: Vec<String> = enabled.iter().filter(|m| lobby_map_fits(bundle, m, style)).cloned().collect();
+        if kept.len() == enabled.len() {
+            return;
+        }
+        if kept.is_empty() {
+            kept =
+                LobbyRules::default().enabled_maps.into_iter().filter(|m| lobby_map_fits(bundle, m, style)).collect();
+        }
+        let picks: Vec<_> = kept.iter().map(|m| (m.clone(), l.weather_of(m))).collect();
+        self.set_map_picks(&picks);
     }
 
     /// (the port's own) The start blockers of the port's own with the lobby's, in the order shown (the last one):
-    /// a big match with no enabled map that holds it first, so it shows once the build's are gone; a match with no
+    /// a match with no enabled map that holds it (`start_maps`) first, so it shows once the build's are gone; a match with no
     /// human player last, over the build's. A lobby whose humans all joined the spectators would start a match of
     /// bots with no peer to run it (the host core refuses that start too).
     fn start_blockers(&self, cx: &Cx<'_>) -> Vec<&'static str> {
@@ -2365,7 +2527,8 @@ impl CustomGame {
     }
 
     /// UpdateMaps @15118 -> UpdateMapGrid(EnabledMaps, GetAllMapsForContext, AmILeader): the grid is made anew, a
-    /// thumbnail per enabled map.
+    /// thumbnail per enabled map. (the port's own) Each tells the leader's weather pick of its map: a change of the
+    /// picks comes with the same `EnabledMapsUpdated` as a change of the maps.
     fn update_maps(&mut self, cx: &mut Cx<'_>, enabled: &[String]) {
         for w in std::mem::take(&mut self.map_thumbs) {
             MenuView::discard(cx, w);
@@ -2375,9 +2538,13 @@ impl CustomGame {
         let bx = find(cx, "MapWrapBox");
         for name in enabled {
             let m = cx.view.map(name);
+            let weather = self.lobby.as_ref().map(|l| l.weather_of(name)).unwrap_or_default();
             let w = MenuView::create(cx, "WBP_CustomGameMapThumbnail");
             let known = m.is_some();
-            cx.visit::<CustomGameMapThumbnail, _>(w, |t, _| t.map_data = m);
+            cx.visit::<CustomGameMapThumbnail, _>(w, |t, _| {
+                t.map_data = m;
+                t.weather = weather;
+            });
             MenuView::add_child(cx, bx, w, None);
             self.map_thumbs.push(w);
             if known {
@@ -2387,14 +2554,18 @@ impl CustomGame {
     }
 
     /// SelectMapsButton OnClick @15203: the map picker in its multi select mode, over the maps of the three custom
-    /// rotations; the rotation of the lobby's style says which are available while connected (the port's rule is
-    /// the Lab's: the maps it has a stage for). Accept -> SetMaps; the echo redraws the grid.
+    /// rotations (GetSoftMaps([6, 5, 7])); the rotation of the lobby's style (SelectedRotation) says which are
+    /// available (`lobby_map_fits`), the others shown and closed, a pick of them not ticked (UI_LAB_MapSelector
+    /// OnMapGridPopulated @5119). Accept -> SetMaps; the echo redraws the grid.
     /// Deviation: the port's stage select screen stands in for UI_LAB_MapSelector, the picked stage drawn behind it;
     /// its Confirm button is the build's Accept and its Back the build's cancel.
     fn select_maps(&mut self, cx: &mut Cx<'_>) {
         let maps = cx.view.soft_maps(&LOBBY_MAP_ROTATIONS);
+        let style = self.lobby().team_style();
+        let closed = maps.iter().filter(|m| !lobby_map_fits(&cx.view.bundle, m, style)).cloned().collect();
         let spec = StageSpec {
             maps,
+            closed,
             picked: self.cached_selected_maps.clone(),
             multi: true,
             rules: self.rules_line(),
@@ -2650,6 +2821,7 @@ impl Modal for CustomGame {
         self.add_code_button(cx);
         self.add_code_view(cx);
         self.add_settings_button(cx);
+        self.add_name_button(cx);
         self.add_link_line(cx);
         self.show_link(cx);
         if self.lobby().online() {
@@ -2791,6 +2963,7 @@ impl Controller for CustomGame {
         }
         self.fade_back_in(cx);
         self.show_link(cx);
+        self.show_title(cx);
         if let Some(mut c) = self.chat.take() {
             c.tick(cx, dt);
             self.chat = Some(c);
@@ -2806,6 +2979,7 @@ impl Controller for CustomGame {
         Manager::dismiss_modal(cx, SETTINGS_MODAL);
         Manager::dismiss_modal(cx, EXPERIMENTAL_MODAL);
         Manager::dismiss_modal(cx, WHEEL_MODAL);
+        Manager::dismiss_modal(cx, NAME_MODAL);
         let me = cx.w;
         cx.view.manager.on_key_input.remove(Handler { owner: me, id: G_KEY });
         if let Some(c) = self.chat.take() {
@@ -2913,6 +3087,14 @@ impl Controller for CustomGame {
                 cx.view.delay(0.0, Handler { owner: cx.w, id: R_SHOW_CODE });
             }
             G_ROOM_SETTINGS if !self.local() => self.show_settings(cx, SETTINGS_MODAL, room_page()),
+            G_GAME_NAME if !self.local() => self.show_name_box(cx),
+            G_NAME_ENTERED => {
+                if let Some(name) = arg.downcast_ref::<String>()
+                    && let Some(l) = self.lobby.as_mut()
+                {
+                    l.set_name(name);
+                }
+            }
             G_INVITED => {
                 if let Some(players) = arg.downcast_ref::<Vec<super::social::SocialPlayerData>>() {
                     let spectator = self.invite_spectator;
@@ -2957,8 +3139,10 @@ impl Controller for CustomGame {
             }
             G_START => self.start_clicked(cx),
             G_OPTION => {
-                if let Some((key, value)) = arg.downcast_ref::<super::custom_settings::OptionRequest>() {
-                    self.lobby_mut().set_option(*key, *value);
+                if let Some((key, value)) = arg.downcast_ref::<super::custom_settings::OptionRequest>()
+                    && let Some(l) = self.lobby.as_mut()
+                {
+                    l.set_option(*key, *value);
                 }
             }
             id if id >= G_TEAM => {
@@ -3009,11 +3193,17 @@ impl CustomGame {
         }
         self.set_map_picks(&picks);
     }
+}
 
-    /// The lobby's maps with the leader's weather pick of each, as every member sees them (a member's screen shows
-    /// them and changes nothing).
-    pub fn map_picks(&self) -> Vec<(String, mvs_protocol::weather::Weather)> {
-        let Some(l) = self.lobby.as_ref() else { return Vec::new() };
-        l.enabled_maps().iter().map(|m| (m.clone(), l.weather_of(m))).collect()
+#[cfg(test)]
+mod weather_tip_tests {
+    use super::*;
+
+    #[test]
+    fn a_thumbnail_tells_the_weather_pick_under_the_name() {
+        assert_eq!(weather_tip("Court", Weather::DEFAULT), "Court");
+        assert_eq!(weather_tip("Court", Weather::new(TimePick::Night, SkyPick::Rain)), "Court\nNight, Rain");
+        assert_eq!(weather_tip("Court", Weather::new(TimePick::Default, SkyPick::Snow)), "Court\nSnow");
+        assert_eq!(weather_tip("Court", Weather::new(TimePick::Sunset, SkyPick::Default)), "Court\nSunset");
     }
 }

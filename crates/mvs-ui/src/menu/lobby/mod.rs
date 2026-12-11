@@ -314,8 +314,8 @@ impl LocalLobby {
         self.defer(Echo::EnabledMaps);
     }
 
-    /// (the port's own) The maps with the weather pick of each, kept for the screen to show: an offline match takes
-    /// the player's own pick from the settings at its start.
+    /// (the port's own) The maps with the weather pick of each, kept: the lobby's map thumbnails tell them to every
+    /// member, and an offline match takes the player's own pick from the settings at its start.
     pub fn set_maps_with(&mut self, maps: &[String], weathers: &[mvs_protocol::weather::Weather]) {
         self.rules.set_maps_with(maps, weathers);
         self.defer(Echo::EnabledMaps);
@@ -571,9 +571,9 @@ mod tests {
         SetupSource { drawable: d, hydra: h, input: &INPUT, roster: &[], bot_pool: p }
     }
 
-    /// StartMatch with the maps `holds` lets a big match draw.
-    fn start(l: &mut LocalLobby, holds: &dyn Fn(&str, LobbyStyle) -> bool) {
-        let maps = l.rules.match_maps(holds);
+    /// StartMatch with the maps `holds` lets a big match draw (a match of four or fewer: every enabled one).
+    fn start(l: &mut LocalLobby, holds: &dyn Fn(&str, mvs_protocol::lobby_rules::MatchShape) -> bool) {
+        let maps = l.rules.match_maps(&|m, s| !s.big || holds(m, s));
         l.start_match(maps);
     }
 
@@ -587,7 +587,7 @@ mod tests {
         l.take_events(&mut zero());
         start(&mut l, &|_, _| false);
         assert_eq!(l.take_events(&mut zero()), vec![LobbyEvent::StartMatchFailed]);
-        start(&mut l, &|m, s| m == "map_m011_largenoplat" && s == LobbyStyle::Versus);
+        start(&mut l, &|m, s| m == "map_m011_largenoplat" && s.team_style == mvs_protocol::setup::TWO_VS_TWO);
         assert!(l.take_events(&mut zero()).contains(&LobbyEvent::MatchStarting));
         let (h, p) = (HydraSettings::default(), BotPool::default());
         let drawable = |_: &str| true;

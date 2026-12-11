@@ -32,7 +32,7 @@ impl Core {
 
     /// A match starts on its peers: `match_id` the pre-match's id and `perks` its perks by slot (match.start names the
     /// match; a match with one human is local). `set`: a queue match's record, whose result the match's end waits
-    /// for. `weather` (the port's own): a lobby match's weather pick, sent where it is not Default. `watchers`: a
+    /// for, or (the port's own) a lobby match's whose end holds a rematch vote (its players' match.start's `vote`). `weather` (the port's own): a lobby match's weather pick, sent where it is not Default. `watchers`: a
     /// lobby match's spectators by watcher index (`setup.spectators`; None one that left), each told match.start with
     /// its watcher index in place of a slot; a match they watch is never local (it goes through the referee). A lobby
     /// match's start carries the lobby's highlights (its KO cam and play of the match options) to every game of it.
@@ -52,6 +52,12 @@ impl Core {
         weather: mvs_protocol::weather::Weather,
     ) -> MatchId {
         let local = peers.len() == 1 && watchers.iter().all(Option::is_none);
+        let mut setup = setup;
+        // (mods) modded cosmetics play when every game of the match has the same packs
+        let cos = peers.first().map(|&k| self.c(k).cos.clone()).unwrap_or_default();
+        if !cos.is_empty() && peers.iter().chain(watchers.iter().flatten()).all(|&k| self.c(k).cos == cos) {
+            mvs_protocol::mods::allow(&mut setup);
+        }
         let count = mvs_protocol::setup::team_count(setup.team_style, setup.players.len());
         let teams = setup
             .players
@@ -86,8 +92,12 @@ impl Core {
         if lobby && let Some(l) = self.lobby.as_mut() {
             l.match_id = Some(id);
         }
-        // (the port's own) a lobby match's highlights, its options' as the match starts; a queue's none
-        let highlights = if lobby { self.lobby.as_ref().and_then(|l| l.rules.options.highlights()) } else { None };
+        // (the port's own) a lobby match's highlights, its options' as the match starts; a queue's the KO cam
+        let highlights = if lobby {
+            self.lobby.as_ref().and_then(|l| l.rules.options.highlights())
+        } else {
+            Some(mvs_protocol::online::Highlights { ko_cam: true, play: false })
+        };
         // (a queue set's from its humans' combined draws, a lobby's the host's own)
         let seed = match set.and_then(|p| self.pms.get_mut(&p)).and_then(|p| p.rand.as_mut()) {
             Some(r) => 1 + r.int(0x7fff_ffff - 1),
@@ -110,6 +120,7 @@ impl Core {
                 weather: (!weather.is_default()).then_some(weather),
                 watcher: None,
                 highlights,
+                vote: lobby && set.is_some(),
             };
             self.send(k, &ServerMessage::MatchStart(msg));
         }
@@ -129,6 +140,7 @@ impl Core {
                 weather: (!weather.is_default()).then_some(weather),
                 watcher: None,
                 highlights,
+                vote: false,
             });
         }
         for (i, k) in watchers.iter().enumerate() {
@@ -151,6 +163,7 @@ impl Core {
                 weather: (!weather.is_default()).then_some(weather),
                 watcher: Some(watcher),
                 highlights,
+                vote: false,
             };
             self.send(k, &ServerMessage::MatchStart(msg));
         }
@@ -668,7 +681,12 @@ impl Core {
             let line = format!("DESYNC reported by spectator {} {}", c.name, utf16_slice(data, 300));
             return self.log(&line);
         }
-        let peers = c.match_id.map(|m| self.match_ref(m).peers.clone()).unwrap_or_default();
+        // (one that came after its match ended, a spectator's included: logged, nobody told)
+        let Some(m) = c.match_id else {
+            let line = format!("DESYNC reported after its match by {} {}", c.name, utf16_slice(data, 300));
+            return self.log(&line);
+        };
+        let peers = self.match_ref(m).peers.clone();
         let apps: Vec<String> = peers
             .iter()
             .map(|&p| {

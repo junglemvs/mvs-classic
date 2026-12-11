@@ -1002,7 +1002,14 @@ fn check_version(store: &mvs_store::Store, kind: &'static str, want: u64) -> Res
 /// The InitBank from the store.
 pub fn load_init(store: &mvs_store::Store) -> Result<InitBank, SoundError> {
     check_version(store, BANK_KIND, BANK_VERSION)?;
-    decode_bank(&store.kind(BANK_KIND)?.bytes(INIT_BANK)?, INIT_BANK)
+    let mut init: InitBank = decode_bank(&store.kind(BANK_KIND)?.bytes(INIT_BANK)?, INIT_BANK)?;
+    // (mods) the added announcers' events
+    for (name, event) in store.skin_mods().flat_map(|skin| &skin.announcers).flat_map(|a| &a.events) {
+        if let Ok(event) = serde_json::from_value::<EventEntry>(event.clone()) {
+            init.events.entry(name.clone()).or_insert(event);
+        }
+    }
+    Ok(init)
 }
 
 /// An event's bank from the kind's pack, by the index's path.

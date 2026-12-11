@@ -123,12 +123,20 @@ pub struct GonePlat {
 }
 
 /// The list pass's keep of `Actors::gone_plats`, ahead of the removal of the dead world actors: the entries a
-/// fighter's base still names stay, and each dead child with a SpawnedPlatform a fighter stands on joins them.
+/// fighter's platform fields (its base, walk base, swept base and hit, platform list) still name stay, and each dead child with a SpawnedPlatform a fighter stands on or
+/// still lists joins them.
 pub fn keep_gone_plats(w: &mut World) {
+    let names = |r: &PlatformRef, id: ActorId| matches!(*r, PlatformRef::Spawned(ActorRef::Actor(a), _) if a == id);
     let based = |w: &World, id: ActorId| {
-        w.fighters
-            .iter()
-            .any(|(_, f)| matches!(f.platforms.base, Some(PlatformRef::Spawned(ActorRef::Actor(a), _)) if a == id))
+        w.fighters.iter().any(|(_, f)| {
+            let p = &f.platforms;
+            let one = |r: Option<&PlatformRef>| r.is_some_and(|r| names(r, id));
+            one(p.base.as_ref())
+                || one(p.walk_base.as_ref())
+                || one(p.swept_base.as_ref())
+                || one(p.swept_hit.as_ref().and_then(Option::as_ref))
+                || p.platforms.iter().any(|r| names(r, id))
+        })
     };
     let mut gone = std::mem::take(&mut w.actors.gone_plats);
     gone.retain(|g| based(w, g.id));
@@ -965,6 +973,15 @@ pub fn spawned_span_near(w: &World, a: ActorRef, i: u32, x: Real, r: Real) -> Op
     }
     let (left, right) = sides(w, a, i)?;
     (x > left - r && x < right + r).then_some(Span { left, right })
+}
+
+/// The box a move from x0 to x1 passes within r of (a ship's first run it meets).
+pub fn spawned_span_across(w: &World, a: ActorRef, i: u32, x0: Real, x1: Real, r: Real) -> Option<Span> {
+    if let BoxAt::Ship(s) = box_at(w, a, i) {
+        return ship::span_across(s, x0, x1, r);
+    }
+    let (left, right) = sides(w, a, i)?;
+    (min(x0, x1) < right + r && max(x0, x1) > left - r).then_some(Span { left, right })
 }
 
 /// `clampX`.

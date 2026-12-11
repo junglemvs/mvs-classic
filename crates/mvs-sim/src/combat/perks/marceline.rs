@@ -3,7 +3,7 @@
 use super::{PerkExt, enter, ext, ext_mut, kind, set_ext};
 use crate::Real;
 use crate::combat::{BuffClass, BuffExt, BuffRef};
-use crate::events::{Event, MoveFxKind, PopKind};
+use crate::events::{Event, MoveFxKind, PopKind, UiStateOp, UiStateParams};
 use crate::fighter::FighterId;
 use crate::fighter::common::peers;
 use crate::names::Name;
@@ -129,6 +129,25 @@ fn playing_bass(w: &World, f: FighterId) -> bool {
         .iter().any(|key| w.names.get(key).is_some_and(|name| montage_is_active(w, f, name)))
 }
 
+const GAUGE: Name = crate::name!("MarcelineBard");
+
+/// The HUD countdown by her, as Garnet's music state: the strum's charge, then the zone's time left.
+fn gauge(w: &mut World, f: FighterId, ticks: i32) {
+    w.fighter_mut(f).controls.ui_state_ops.push(UiStateOp::Add(UiStateParams {
+        id: GAUGE,
+        state_type: 2,
+        display_type: 0,
+        current_value: -1.0,
+        max_value: -1.0,
+        timer: ticks as Real / 60.0,
+        icon_material: crate::name!("MI_State_Music"),
+        active: true,
+        pop_text: Name::NONE,
+        auto_remove_time: -1.0,
+        subicon: None,
+    }));
+}
+
 fn bard_tick(w: &mut World, f: FighterId, buff: BuffRef) -> bool {
     let now = w.flow.tick;
     let Some(&PerkExt::Bard { center, mut charged_at, ends_at }) = ext(w, buff) else { return false };
@@ -141,6 +160,9 @@ fn bard_tick(w: &mut World, f: FighterId, buff: BuffRef) -> bool {
         return false;
     }
     if !alive || !pawn.controls.inp.special || !playing_bass(w, f) || crate::fighter::in_hitstun(w, f) {
+        if charged_at >= 0 {
+            w.fighter_mut(f).controls.ui_state_ops.push(UiStateOp::Remove(GAUGE));
+        }
         set_ext(w, buff, PerkExt::Bard { center, charged_at: -1, ends_at: -1 });
         return false;
     }
@@ -148,10 +170,12 @@ fn bard_tick(w: &mut World, f: FighterId, buff: BuffRef) -> bool {
     if charged_at < 0 || ends_at > 0 {
         charged_at = now.saturating_add(CHARGE_TICKS);
         set_ext(w, buff, PerkExt::Bard { center, charged_at, ends_at: -1 });
+        gauge(w, f, CHARGE_TICKS);
     } else if now >= charged_at {
         let center = [pawn.body.x, crate::fighter::actor_y(w, f)];
         let fighter = pawn.id;
         set_ext(w, buff, PerkExt::Bard { center, charged_at: now, ends_at: now.saturating_add(ZONE_TICKS) });
+        gauge(w, f, ZONE_TICKS);
         crate::fighter::match_side::sfx(w, f, Some(crate::name!("sfx_shared_combat_speed_buff_start")));
         w.events.push(Event::MoveFx { fighter, kind: MoveFxKind::MarcelineBardZone, x: center[0], y: center[1] });
     }

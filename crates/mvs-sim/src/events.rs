@@ -117,6 +117,8 @@ pub enum MoveFxKind {
     MarcelineWindUp,
     MarcelineWindDown,
     MarcelineBardZone,
+    /// SFX_Wall_Disable: the wall trail, dust and slide loop off while the pawn stays on the wall.
+    WallDisable,
 }
 
 /// `disguiseFx`'s `kind`.

@@ -298,7 +298,7 @@ pub fn index(store: &mvs_store::Store) -> Result<Arc<Index>, DataError> {
 
 /// The optional Arya signature perk pack is enabled by its versioned drop-in file.
 pub fn arya_perks_enabled(store: &mvs_store::Store) -> bool {
-    store.dir().parent().is_some_and(|root| {
+    !store.arya_perks_off() && store.dir().parent().is_some_and(|root| {
         std::fs::read_to_string(root.join("mods").join("Arya-Extra-Perks.mvsperks"))
             .is_ok_and(|text| text.trim() == "arya-extra-perks-v1")
     })
@@ -383,6 +383,13 @@ pub fn stored_announcer_pack(store: &mvs_store::Store, path: &str) -> Result<Ann
     let found = store.version(KIND);
     if found.map(format_of) != Some(KIND_VERSION) {
         return Err(DataError::Version { found });
+    }
+    for added in store.skin_mods().flat_map(|skin| &skin.announcers) {
+        if added.pack["path"] == path
+            && let Ok(p) = serde_json::from_value::<AnnouncerPack>(added.pack.clone())
+        {
+            return Ok(p);
+        }
     }
     let pack = store.kind(KIND)?;
     if !path.is_empty() && pack.has(path::ANNOUNCER_PACKS) {

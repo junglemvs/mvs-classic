@@ -11,6 +11,7 @@
 //! each pass ends in a lerp from the scene's colour by it) and Params[7].y the weather's seed as a float in 0..1.
 
 use super::{Form, StageWeather, TimeOfDay, WeatherAt};
+use crate::look::cpu::{hash_i, noise};
 
 const SHADER: &str = include_str!("../look/weather_snow.hlsl");
 
@@ -116,6 +117,40 @@ fn build(time: f32) -> f32 {
 }
 
 /// Its Params rows of `at` on the stage `stage_key` (`row` its weather row).
+/// The flakes' sheets (`look/weather_snow.hlsl` SHEETS).
+pub(super) const SHEETS: usize = 14;
+
+/// The flakes' sheets' constants at the look's clock `time` under its rows `rows`, two texels a sheet as the Flakes
+/// pass reads them (Tex0): its place behind the camera (cm along UE X), its cell's width, its fall speed and its
+/// offset; then its drift (cm along UE Y). The shader's own math (HashI, Noise, Drift) in f32, made once a frame
+/// rather than in every pixel.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+pub(super) fn sheet_rows(rows: &[[f32; 4]; 8], time: f32) -> [[f32; 4]; SHEETS * 2] {
+    let seed = rows[7][1];
+    let salt = (seed * 16_777_216.0) as u32;
+    let mut out = [[0.0f32; 4]; SHEETS * 2];
+    for k in 0..SHEETS {
+        let fk = k as f32 / (SHEETS - 1) as f32;
+        let ki = k as i32;
+        let x = -1900.0 - 11000.0 * fk.powf(1.35) - 260.0 * hash_i([ki, 1], salt);
+        let cw = 260.0 + (150.0 - 260.0) * fk + 30.0 * hash_i([ki, 3], salt);
+        let fall = (70.0 + 45.0 * hash_i([ki, 4], salt)) * rows[1][2];
+        let off = 57.0 * k as f32 + 900.0 * hash_i([ki, 5], salt);
+        let sd = k as f32 * 1.37 + seed * 5.0;
+        out[k * 2] = [x, cw, fall, off];
+        out[k * 2 + 1] = [drift(rows[1][1], seed, time, sd), 0.0, 0.0, 0.0];
+    }
+    out
+}
+
+/// `weather_snow.hlsl` Drift: the wind `wind` (Params[1].y), the weather's seed `seed` (Params[7].y).
+fn drift(wind: f32, seed: f32, t: f32, sheet: f32) -> f32 {
+    let s = seed * 61.0;
+    let t = t + sheet * 0.9;
+    let g = 520.0 * noise([t * 0.11, 3.1 + s]) + 210.0 * noise([t * 0.27, 8.7 + s]) + 40.0 * noise([t * 0.7, 1.3 + s]);
+    wind * (-38.0 * t + g * 1.25)
+}
+
 pub(super) fn rows(at: &WeatherAt, stage_key: &str, row: &StageWeather) -> [[f32; 4]; 8] {
     let mut rows = [[0.0f32; 4]; 8];
     rows[7] = [at.fade, super::seed_unit(at.seed), 0.0, 0.0];

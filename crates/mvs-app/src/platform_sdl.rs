@@ -86,6 +86,8 @@ pub struct Window {
     windowed: [u32; 2],
     /// The OS pointer's last point in the client area (kept when it leaves): a motion there again is no motion.
     mouse_at: Option<(f32, f32)>,
+    /// SDL holds the pointer in the window (`confine_cursor`).
+    grabbed: bool,
 }
 
 /// The keyboard as the window keeps it between `take_menu_keys` calls (as `platform.rs`'s).
@@ -252,6 +254,17 @@ impl Window {
         self.flags().0 & SDL_WINDOW_MINIMIZED.0 != 0
     }
 
+    /// Constrain Mouse Cursor to Viewport, as `platform.rs`'s: SDL's mouse grab while `on` and borderless (SDL
+    /// lets the pointer go itself while the window has no focus).
+    pub fn confine_cursor(&mut self, on: bool) {
+        let want = on && self.mode == WindowMode::WindowedFullscreen && !BACKGROUND.load(Ordering::Relaxed);
+        if want != self.grabbed {
+            // SAFETY: the window's own pointer.
+            unsafe { SDL_SetWindowMouseGrab(self.win, want) };
+            self.grabbed = want;
+        }
+    }
+
     fn flags(&self) -> SDL_WindowFlags {
         // SAFETY: the window's own pointer.
         unsafe { SDL_GetWindowFlags(self.win) }
@@ -345,6 +358,7 @@ impl Window {
                 },
                 windowed: [1, 1],
                 mouse_at: None,
+                grabbed: false,
             };
             window.size = window.client_size();
             window.windowed = window.size;
@@ -363,7 +377,7 @@ impl Window {
                     devices.key(k, down);
                     // (the menus' own input: a key down while held is a repeat; Deviation: the mouse is player 0's)
                     let repeat = self.keys.key(k, down);
-                    self.menu_input.push(MenuInput::Key { key: k, down, repeat, player: 0 });
+                    self.menu_input.push(MenuInput::Key { key: k, down, repeat, player: 0, keyboard: 0 });
                 }
                 Msg::Mouse(k, down) => {
                     devices.mouse(k, down);
@@ -491,6 +505,17 @@ impl Window {
     /// `key` was pressed since the last `take_menu_keys` (a fresh press: a held key's repeats are not).
     pub fn pressed(&self, key: &str) -> bool {
         self.keys.pressed(key)
+    }
+
+    /// (the port's own) The keyboards that pressed `key` since the last `take_menu_keys`: keyboard 0, the one keyboard
+    /// this window tells apart (`platform.rs` numbers each).
+    pub fn pressed_on(&self, key: &str) -> Vec<usize> {
+        if self.keys.pressed(key) { vec![0] } else { Vec::new() }
+    }
+
+    /// (the port's own) The keyboards that hold `key` now: keyboard 0's, as `pressed_on`.
+    pub fn held_on(&self, key: &str) -> Vec<usize> {
+        if self.keys.held.contains(key) { vec![0] } else { Vec::new() }
     }
 
     /// `key` is held now.
@@ -717,6 +742,25 @@ impl Drop for Window {
 /// over `window`; the error then ends the program as on Windows, where it is only printed.
 pub fn no_device(window: &Window, error: &dyn std::fmt::Display) {
     vulkan_box(window.win, error);
+}
+
+/// The graphics device was lost (`Error::is_device_lost`, `why` its error): a box says so, with no parent (the window
+/// has closed with the run), unless this is a test run (`set_background`), whose box nobody would close; the error
+/// line is printed either way.
+// Unverified: that DXVK-native reports a lost Vulkan device as DXGI_ERROR_DEVICE_REMOVED at Present or Map, as
+// DXGI does (not run on Linux).
+pub fn device_lost(why: &dyn std::fmt::Display) {
+    eprintln!("mvs: the graphics device was lost ({why})");
+    if BACKGROUND.load(Ordering::Relaxed) {
+        eprintln!("mvs: a background run: no message box");
+        return;
+    }
+    let text = CString::new(mvs_ui::launcher::words::DEVICE_LOST).unwrap_or_default();
+    // SAFETY: a modal box with no parent, its strings alive through the call.
+    let shown = unsafe {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, c"MVS Classic".as_ptr(), text.as_ptr(), std::ptr::null_mut())
+    };
+    eprintln!("mvs: the message box closed (shown: {shown})");
 }
 
 /// The box that names Vulkan and DXVK, over `parent` (null: none), with `error`.

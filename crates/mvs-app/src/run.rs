@@ -770,7 +770,7 @@ fn release_keyboard(devices: &mut Devices) {
     let slots: Vec<usize> = devices.slots().collect();
     for i in slots {
         if let Some(d) = devices.device(i)
-            && matches!(d.kind, DeviceKind::Kbm | DeviceKind::KbmPad0)
+            && d.keyboard()
         {
             d.reset();
         }
@@ -807,11 +807,11 @@ fn watches(me: usize, w: &World) -> bool {
 }
 
 /// What the input labels of player index `p` read: the binding set of its
-/// device (the keyboard's set 0) and its LastInteractionType; a player index with no device the set of its own index
+/// device (a keyboard's set 0) and its LastInteractionType; a player index with no device the set of its own index
 /// and type 0.
 fn label_input(devices: &Devices, bindings: &Bindings, p: usize, me: usize, local_play: bool) -> LabelInput {
     let d = devices.label_device(p, me, local_play);
-    let set = d.map_or(p, |d| if d.kind == DeviceKind::Kbm { 0 } else { d.set });
+    let set = d.map_or(p, |d| if matches!(d.kind, DeviceKind::Kbm | DeviceKind::Keyboard(_)) { 0 } else { d.set });
     LabelInput {
         kind: d.map_or(0, |d| d.last_interaction),
         slots: LABEL_ACTIONS.map(|a| Slots::break_apart(bindings.action_mapping(a, set))),
@@ -1251,12 +1251,16 @@ impl MatchLoop {
         } else {
             None
         };
-        // (the glue a loader thread began, when the scenery's events and the kept music it assumed hold)
+        // (the port's own) the weather's sound scope is the begin's when the match's look has a sound
+        let weather_sounds =
+            weather.as_ref().is_some_and(|w| crate::audio::weather::WeatherSound::sounds(w.time, w.precip));
+        // (the glue a loader thread began, when the scenery's events, the kept music and the weather it assumed hold)
         let scenery_events = renderer.scenery_sound_events();
-        let begun = parts
-            .as_mut()
-            .and_then(|p| p.audio.take())
-            .filter(|(m, _)| m.scenery_events() == scenery_events.as_slice() && taken.music.is_some() == level_kept);
+        let begun = parts.as_mut().and_then(|p| p.audio.take()).filter(|(m, _)| {
+            m.scenery_events() == scenery_events.as_slice()
+                && taken.music.is_some() == level_kept
+                && m.weather_scoped() == weather_sounds
+        });
         let match_audio = match (&sh.audio, begun) {
             (Some(audio), Some((mut m, begin))) => {
                 if let Some(k) = &taken.music {
@@ -1284,7 +1288,14 @@ impl MatchLoop {
                         (Index::new(audio.init().events.keys().cloned()), announcer)
                     }
                 };
-                let opts = BeginOpts { kept: taken.music.clone(), net_me, me, announcer, ..BeginOpts::default() };
+                let opts = BeginOpts {
+                    kept: taken.music.clone(),
+                    net_me,
+                    me,
+                    announcer,
+                    weather: weather_sounds,
+                    ..BeginOpts::default()
+                };
                 let rtpc = Some(audio.rtpc_mirror());
                 Some(MatchAudio::begin_known(&world, renderer, known, rtpc, opts, &mut calls)?)
             }
@@ -2817,7 +2828,6 @@ impl MatchLoop {
     /// The pause menu's frame: the controllers' hold and Escape, the menu's frame painted into `menu_list`. True when
     /// the menu left the match.
     fn pause_frame(&mut self, sh: &mut Shell, f: &Frame) -> bool {
-        let keys: Vec<&'static str> = if sh.window.pressed("Escape") { vec!["Escape"] } else { Vec::new() };
         sh.devices.poll();
         let Some(host) = &mut self.pause else { return false };
         // Each controller's pad is its human's device's ('kbm+pad0' the main pad, a pad device
@@ -2833,7 +2843,19 @@ impl MatchLoop {
                     .is_some_and(|p| p.buttons & (1 << crate::pause::SPECIAL_RIGHT) != 0)
             })
             .collect();
-        let kb = host.pause.ctrls.iter().position(|c| sh.devices.get(c.slot).is_some_and(|d| d.keyboard()));
+        // (the port's own) Escape by the controller of each keyboard that pressed or holds it: in Local Play a
+        // keyboard a player holds as its own is that player's, the others the keyboard and mouse's
+        let ctrls = &host.pause.ctrls;
+        let ctrl_of = |board: usize| {
+            let slot = sh.devices.keyboard_slot(board)?;
+            ctrls.iter().position(|c| c.slot == slot)
+        };
+        let mut escape = crate::pause::EscapeKeys {
+            pressed: sh.window.pressed_on("Escape").into_iter().filter_map(ctrl_of).collect(),
+            held: sh.window.held_on("Escape").into_iter().filter_map(ctrl_of).collect(),
+        };
+        escape.held.sort_unstable();
+        escape.held.dedup();
         // CanPause from the countdown card's end (the HUD's onCountdownFinished), or in a tutorial, which has no
         // countdown, from UncontrolTutorialPawn's (pcCanPause).
         if self.ui.as_ref().is_some_and(|u| u.hud.countdown_finished())
@@ -2848,8 +2870,7 @@ impl MatchLoop {
         }
         let tutorial_up = self.tutorial.as_ref().is_some_and(|t| t.screen.active());
         let tick = u32::try_from(self.world.flow.tick).unwrap_or(0);
-        let escape_held = sh.window.held("Escape");
-        let out = host.frame(sh, &keys, escape_held, &down, kb, tick, f.dt.clamp(0.0, MAX_DT), self.real, tutorial_up);
+        let out = host.frame(sh, &escape, &down, tick, f.dt.clamp(0.0, MAX_DT), self.real, tutorial_up);
         // The menu's Skip Step (UI_PauseMenu @9173 -> @5337): the GameState's tutorial actors' BPI_SkipTutorialStep,
         // their step machine's calls to the widgets after it.
         for skip in host.pause.take_tutorial_skips() {
@@ -4050,7 +4071,8 @@ fn ms(a: Instant, b: Instant) -> f64 {
 
 /// (the port's own) The highlights a match of `kind` shows at its end: a custom lobby's options (`lobby`: an online
 /// lobby's match.start carries them, a queue's never) or the command line's (`dev`: `--ko-cam`,
-/// `--play-of-match`) in a lobby's match and an online one; `dev` alone in Local Play; none in the other kinds. An
+/// `--play-of-match`) in a lobby's match and an online one; in Local Play the KO cam (it has no options page)
+/// and `dev`'s play of the match; none in the other kinds. An
 /// online lobby's match with no other human runs as this game's alone, a default match with the lobby's options
 /// (`glue::match_start_of`); every other default match's are none.
 fn highlights_shown(
@@ -4062,7 +4084,7 @@ fn highlights_shown(
         MatchKind::Custom { .. } | MatchKind::Online { .. } | MatchKind::Default => {
             mvs_protocol::online::Highlights { ko_cam: lobby.ko_cam || dev.ko_cam, play: lobby.play || dev.play }
         }
-        MatchKind::LocalPlay => dev,
+        MatchKind::LocalPlay => mvs_protocol::online::Highlights { ko_cam: true, play: dev.play },
         _ => mvs_protocol::online::Highlights::default(),
     }
 }
@@ -4071,8 +4093,8 @@ fn highlights_shown(
 mod tests {
     use super::*;
 
-    /// A lobby's highlights show in the default match an online lobby with no other human runs as; Local Play and
-    /// an Arcade round take none of them.
+    /// A lobby's highlights show in the default match an online lobby with no other human runs as; Local Play
+    /// shows the KO cam and takes none of them; an Arcade round shows none.
     #[test]
     fn a_lobbys_highlights_show_in_its_match_run_alone() {
         use mvs_protocol::online::Highlights;
@@ -4080,10 +4102,10 @@ mod tests {
         let none = Highlights::default();
         assert_eq!(highlights_shown(&MatchKind::Default, lobby, none), lobby);
         assert_eq!(highlights_shown(&MatchKind::Default, none, none), none);
-        assert_eq!(highlights_shown(&MatchKind::LocalPlay, lobby, none), none);
-        let dev = Highlights { ko_cam: true, play: false };
-        assert_eq!(highlights_shown(&MatchKind::LocalPlay, none, dev), dev);
-        assert_eq!(highlights_shown(&MatchKind::Arcade, lobby, dev), none);
+        let ko = Highlights { ko_cam: true, play: false };
+        assert_eq!(highlights_shown(&MatchKind::LocalPlay, lobby, none), ko);
+        assert_eq!(highlights_shown(&MatchKind::LocalPlay, none, lobby), lobby);
+        assert_eq!(highlights_shown(&MatchKind::Arcade, lobby, ko), none);
     }
 
     /// A mode's World (Waves: the player and the enemies spawn later) has no fighter at the start, and its player is

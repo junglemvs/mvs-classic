@@ -46,7 +46,7 @@ use crate::combat::{BoxSampler, phases};
 use crate::events::Event;
 use crate::fighter::{Fighter, FighterId, Hooks, StagePlatform, tick};
 use crate::ids::Arena;
-use crate::input::{InputState, NO_INPUT, canon_input};
+use crate::input::{InputState, canon_input};
 use crate::names::{Name, Names};
 use crate::registry::{BindError, Registry, registry};
 use crate::rng::Rng;
@@ -203,6 +203,16 @@ pub struct Scratch {
     /// `stepAt`: 0 outside a step, 1 up to the fighters' `duringPhysicsTick`, 2 after it, 3 from the projectiles'
     /// pass on.
     pub step_at: u8,
+    /// The point of the fighters' mesh ticks a spawn served behind them stands for (`spawning::serve_requests`);
+    /// `None`: the fighters are as they stand.
+    pub spawn_moment: Option<crate::combat::melee_actors::SpawnMoment>,
+    /// The owner as each spawn request of the step found it (`spawning::request_spawn`): the fighter, the request's
+    /// place in its list and the sample. Emptied at the step's start.
+    pub spawn_samples: Vec<(FighterId, usize, spawning::OwnerAt)>,
+    /// The sample of the request `serve_requests` is serving, with its fighter (`spawning::owner_at_spawn`).
+    pub serving_sample: Option<(FighterId, spawning::OwnerAt)>,
+    /// `actorSeq` at the start of the owners' request pass.
+    pub requests_seq: i32,
     /// No input this frame (`closed`: `matchInputOpen`).
     pub closed: bool,
     /// `platforms`: the frame's platforms (`spawning::platforms_of_frame`), which every fighter of `fs` takes as
@@ -485,12 +495,11 @@ impl World {
         w.scratch.inputs.clear();
         w.scratch.inputs.extend(inputs.iter().map(canon_input));
         w.scratch.frame_actor_seq = w.actors.actor_seq;
+        w.scratch.spawn_samples.clear();
         crate::fighter::anim::take_struck_poses(w);
         spawning::morty_lists(w);
+        // While closed the fighters take no input (`tick::begin_frame`, `pawns::pawn_input`).
         w.scratch.closed = flow::intro_tick(w);
-        if w.scratch.closed {
-            w.scratch.inputs.fill(NO_INPUT);
-        }
         w.flow.tick += 1;
         w.time_seconds += crate::consts::DELTA_SECONDS;
         depth3d::tick(w); // the port's own 3D feel test, when on
@@ -533,6 +542,7 @@ impl World {
         each(w, Ps, items::pick_up_request);
         each(w, Ps, items::release_items);
         each(w, Players, flow::respawn_if_owed);
+        w.scratch.requests_seq = w.actors.actor_seq;
         each(w, Ps, spawning::serve_requests);
 
         // The actors' passes.

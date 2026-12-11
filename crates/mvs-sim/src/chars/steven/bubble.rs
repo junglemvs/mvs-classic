@@ -172,8 +172,17 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
         activate: Some(activate),
         ..ProjectileHooks::default()
     };
+    // foreign_owner (Arya's copy of Steven's air neutral): the graph reads its owner and Instigator through
+    // BPI_BaseFighter (@1089: BPI_IsFacingLeft) and BaseFighter (@2256, @2971, @3349, @3688) casts alone.
+    // foreign_attach: the copy's Spawner (Steven_Attack_Air_BubbleBlast_Montage: AttachToActor, Socket Root,
+    // Translation Z 150, Scale3D 5) attaches it to the DisguiseMesh's Root (Comp_Spawner @720, @10581), where the
+    // port places it (`Projectile.on_copy`): Root of Steven's skeleton at the copy's pose, 150 x his mesh scale up.
     r.actors.enter(
         "Steven_BubbleCharge_C",
-        ActorEntry::new(ActorClass::Projectile(ProjectileClass::StevenBubbleCharge), ActorHooks::Projectile(kind)),
+        ActorEntry {
+            foreign_owner: true,
+            foreign_attach: true,
+            ..ActorEntry::new(ActorClass::Projectile(ProjectileClass::StevenBubbleCharge), ActorHooks::Projectile(kind))
+        },
     )
 }

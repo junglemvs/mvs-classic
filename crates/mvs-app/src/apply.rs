@@ -163,6 +163,10 @@ impl Shell {
                 self.apply.palette = Some(want);
             }
         }
+        // (the port's own: the Christmas decorations' switch; the renderer skips a value it has)
+        if let Some(r) = &mut self.renderer {
+            r.set_decorations(self.settings.graphics.decorations);
+        }
         // the main menu's background: read by the levels opened after it, and by the shown main menu at once
         let bg = &self.settings.ui.menu_background;
         if self.apply.menu_background.as_ref() != Some(bg)
@@ -177,6 +181,7 @@ impl Shell {
             self.swap.set_frame_limit(fps, vsync);
             self.apply.frame_limit = Some(limit);
         }
+        self.window.confine_cursor(self.settings.input.players[0].lock_mouse_to_viewport);
         let mut volumes = volumes_of(&self.settings.audio);
         // PandaGameInstance On Alt Tabbed (@94892 -> @8361): the master volume is 0 while the window is not the
         // foreground one and either it is minimised or Mute On Lost Focus is on.
