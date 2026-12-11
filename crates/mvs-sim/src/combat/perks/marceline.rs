@@ -180,6 +180,23 @@ fn gauge(w: &mut World, f: FighterId, ticks: i32) {
     }));
 }
 
+/// Holds the strum on its loop while she charges (`end` false), or runs the montage out (`end` true): the bass
+/// montage's "Loop" section is played again just before it ends, as Garnet's song stays up while it is held.
+fn bass_hold(w: &mut World, f: FighterId, end: bool) {
+    use crate::fighter::anim::MontageSlot;
+    crate::fighter::control::with_player(w, f, MontageSlot::Main, |p| {
+        if p.m.sections.len() < 3 {
+            return;
+        }
+        let idx = p.s.section_index_at(p.m, p.s.pos);
+        if end {
+            p.jump_to_section("End");
+        } else if p.m.sections[idx].name.eq_ignore_ascii_case("Loop") && p.s.pos > p.s.section_end(p.m, idx) - 0.08 {
+            p.jump_to_section("Loop");
+        }
+    });
+}
+
 fn bard_tick(w: &mut World, f: FighterId, buff: BuffRef) -> bool {
     let now = w.flow.tick;
     let Some(&PerkExt::Bard { center, mut charged_at, ends_at }) = ext(w, buff) else { return false };
@@ -194,6 +211,7 @@ fn bard_tick(w: &mut World, f: FighterId, buff: BuffRef) -> bool {
     if !alive || !pawn.controls.inp.special || !playing_bass(w, f) || crate::fighter::in_hitstun(w, f) {
         if charged_at >= 0 {
             w.fighter_mut(f).controls.ui_state_ops.push(UiStateOp::Remove(GAUGE));
+            bass_hold(w, f, true);
         }
         set_ext(w, buff, PerkExt::Bard { center, charged_at: -1, ends_at: -1 });
         return false;
@@ -203,11 +221,14 @@ fn bard_tick(w: &mut World, f: FighterId, buff: BuffRef) -> bool {
         charged_at = now.saturating_add(CHARGE_TICKS);
         set_ext(w, buff, PerkExt::Bard { center, charged_at, ends_at: -1 });
         gauge(w, f, CHARGE_TICKS);
-    } else if now >= charged_at {
+    } else if now < charged_at {
+        bass_hold(w, f, false);
+    } else {
         let center = [pawn.body.x, crate::fighter::actor_y(w, f)];
         let fighter = pawn.id;
         set_ext(w, buff, PerkExt::Bard { center, charged_at: now, ends_at: now.saturating_add(ZONE_TICKS) });
         gauge(w, f, ZONE_TICKS);
+        bass_hold(w, f, true);
         crate::fighter::match_side::sfx(w, f, Some(crate::name!("sfx_shared_combat_speed_buff_start")));
         w.events.push(Event::MoveFx { fighter, kind: MoveFxKind::MarcelineBardZone, x: center[0], y: center[1] });
     }
