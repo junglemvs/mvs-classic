@@ -439,7 +439,8 @@ fn state(req: &ImportRequest) -> Result<ImportState, Say> {
 fn apply(req: &ImportRequest, out: &Out, cancel: &Arc<AtomicBool>) -> Result<(), Say> {
     let t0 = Instant::now();
     let root = req.store.clone().unwrap_or_else(|| store_dir(&req.data_root));
-    if req.mods.is_empty() {
+    // (a folder with no store has no layer to clear: it is refused below, as for any other run)
+    if req.mods.is_empty() && root.join("store.json").is_file() {
         mvs_import::mods::clear_layer(&root).map_err(error)?;
         out.log(LogLevel::Info, Say::ImportDone { secs: t0.elapsed().as_secs_f64() });
         out.send(&ImportEvent::Done { kinds: Vec::new() });
