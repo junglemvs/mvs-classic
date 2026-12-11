@@ -776,7 +776,7 @@ impl Fx {
         self.each_char(|c, fx| c.reset(fx));
     }
 
-    /// Marceline's life steal: Shaggy's red aura on her mesh for as long as it runs.
+    /// Marceline's life steal: a faint red glow (her own PS_C031_DrainAura, cut from Shaggy's rage aura) on her mesh for as long as it runs.
     fn drain_auras(&mut self, w: &World) {
         self.drain_auras.retain(|&id, handle| {
             let active = w.by_id(id).is_some_and(|f| mvs_sim::combat::perks::lifesteal_active(w, f));
@@ -790,7 +790,7 @@ impl Fx {
         }).collect();
         for id in on {
             let f = Follow::Mesh { id, rel: [0.0, 0.0, 0.0], rows: None, scale: Scale::Own };
-            if let Some(h) = self.attach_to_mesh(w, id, "PS_ShaggyRageAura_Loop", "None", f, &[]) {
+            if let Some(h) = self.attach_to_mesh(w, id, "PS_C031_DrainAura", "None", f, &[]) {
                 self.drain_auras.insert(id, h);
             }
         }
