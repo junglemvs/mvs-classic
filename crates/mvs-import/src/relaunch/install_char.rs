@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use indexmap::{IndexMap, IndexSet};
 use mvs_data::fighter::{
     ActorDef, AttackEntry, Component, LookMeshes, Montage, Notify, NotifyTick, Section, Segment, SkinLook,
-    SkinLookAudio, Slot, SubMesh,
+    SkinLookAudio, Slot, SubMesh, Taunt, TauntEntry,
 };
 use mvs_data::value::{Props as DataProps, Value as DataValue};
 use mvs_data::{CharData, CustomCharMeta, F32s};
@@ -245,10 +245,86 @@ struct DecodedCharMeta {
     display_name: String,
     slug: String,
     class_tail: String,
+    universe: String,
     default_skin_path: Option<String>,
     select_portrait_mat: Option<String>,
     collections_portrait_mat: Option<String>,
     reward_thumb: Option<String>,
+}
+
+struct RelaunchTaunt {
+    path: String,
+    slug: String,
+    name: String,
+    montage: String,
+    default: bool,
+    grounded: bool,
+    thumb: Option<String>,
+    icon: Option<String>,
+    rarity: Option<String>,
+}
+
+impl RelaunchTaunt {
+    fn decode(path: &str, props: &IndexMap<String, UeValue>) -> Option<Self> {
+        let text = |key: &str| props.get(key).and_then(UeValue::as_str);
+        let object = |key: &str| props.get(key).and_then(UeValue::as_object_path);
+        let gameplay = object("BranchAction").or_else(|| object("Montage"))?;
+        let gameplay = asset_short(&gameplay);
+        let conditions = props.get("PfgConditions").and_then(UeValue::as_array).unwrap_or_default();
+        let grounded = conditions.iter().all(|value| {
+            value.as_object_path().is_some_and(|path| {
+                let name = asset_short(&path);
+                name == "Condition_Grounded" || name == "MvsCondition_Grounded"
+            })
+        }) && !conditions.is_empty();
+        if !conditions.is_empty() && !grounded {
+            return None;
+        }
+        Some(Self {
+            path: path.to_owned(),
+            slug: text("Slug")?.to_owned(),
+            name: text("DisplayName")?.to_owned(),
+            montage: gameplay.strip_suffix("_FAD").unwrap_or(gameplay).to_owned(),
+            default: props.get("bIsUnlockedByDefault").and_then(UeValue::as_bool).unwrap_or(false),
+            grounded,
+            thumb: object("RewardThumbnail"),
+            icon: object("RewardThumbnailMaterial"),
+            rarity: text("Rarity").and_then(|v| v.rsplit("::").next()).map(str::to_owned),
+        })
+    }
+}
+
+struct RelaunchPerk {
+    id: String,
+    slug: String,
+    name: String,
+    description: String,
+    icon: Option<String>,
+    buff: String,
+}
+
+impl RelaunchPerk {
+    fn decode(path: &str, props: &IndexMap<String, UeValue>) -> Option<Self> {
+        let text = |key: &str| props.get(key).and_then(UeValue::as_str).map(str::to_owned);
+        let buff = props.get("AppliedBuffs")?.as_array()?.first()?.as_object_path()?;
+        let buff = asset_short(&buff);
+        if !matches!(buff, "Perk_C031_Empress_C" | "Perk_C031_Bard_C" | "Perk_C031_WindTunnels_C") {
+            return None;
+        }
+        Some(Self {
+            id: asset_short(path).into(),
+            slug: text("Slug")?,
+            name: text("DisplayName")?,
+            description: match buff {
+                "Perk_C031_Bard_C" => "Hold Neutral Special to strum and charge a music zone. You and allies move 18% faster inside it for 4 seconds.".into(),
+                "Perk_C031_Empress_C" => "Land the side-special strike to bite and throw the victim downward. Your attacks heal you for 5 seconds after the throw.".into(),
+                "Perk_C031_WindTunnels_C" => "Grounded Side Special fires a larger tornado that reverses direction. It recharges in 5 seconds.".into(),
+                _ => text("Description")?,
+            },
+            icon: props.get("Icon").and_then(UeValue::as_object_path),
+            buff: buff.into(),
+        })
+    }
 }
 
 struct ConvertedAnimMeta {
@@ -382,6 +458,9 @@ pub fn install_relaunch_character(
     let mut raw_materials: Vec<UeMaterialInstance> = Vec::new();
     let mut char_meta: Option<DecodedCharMeta> = None;
     let mut skins: Vec<DecodedSkinMeta> = Vec::new();
+    let mut taunts = Vec::new();
+    let mut perks = Vec::new();
+    let mut audio_events = IndexMap::new();
     let mut warnings: Vec<String> = Vec::new();
 
     for (idx, path) in matched.iter().enumerate() {
@@ -498,6 +577,7 @@ pub fn install_relaunch_character(
                                 || cl.contains("chargeattack")
                                 || cl.contains("spawnnotify")
                                 || cl.contains("actionbranch")
+                                || cl.contains("particleanimnotify")
                                 || cl.contains("collider");
                             if !want {
                                 continue;
@@ -529,6 +609,28 @@ pub fn install_relaunch_character(
                     Ok(mi) => raw_materials.push(mi),
                     Err(e) => warnings.push(format!("{path}: MaterialInstanceConstant: {e}")),
                 },
+                "AkAudioEvent" => {
+                    let path = hdr.export_object_path(exp.index, mount.global_script.as_ref());
+                    audio_events.insert(asset_short(&path).to_ascii_lowercase(), path);
+                }
+                "MvsPerkHsda" => {
+                    let object_path = hdr.export_object_path(exp.index, mount.global_script.as_ref());
+                    if let Ok(obj) = catch_res(|| read_export_object(&raw, exp.index, &cx))
+                        && let Some(perk) = RelaunchPerk::decode(&object_path, &obj.props)
+                    {
+                        perks.push(perk);
+                    }
+                }
+                "TauntData" => {
+                    let path = hdr.export_object_path(exp.index, mount.global_script.as_ref());
+                    if let Ok(obj) = catch_res(|| read_export_object(&raw, exp.index, &cx))
+                        && let Some(taunt) = RelaunchTaunt::decode(&path, &obj.props)
+                    {
+                        taunts.push(taunt);
+                    } else {
+                        warnings.push(format!("{path}: unsupported taunt definition"));
+                    }
+                }
                 "CharacterData" => {
                     if let Ok(obj) = catch_res(|| read_export_object(&raw, exp.index, &cx)) {
                         char_meta = Some(parse_char_meta(&obj.props));
@@ -550,6 +652,52 @@ pub fn install_relaunch_character(
         .iter()
         .filter_map(|(obj_path, props, inner)| parse_ue_montage(obj_path, props, inner, &external_collider_sets))
         .collect();
+
+    // Texture parameters may point to shared assets outside the character's filtered paths.
+    let mut checked_textures = IndexSet::new();
+    for texture in raw_materials
+        .iter()
+        .flat_map(|mi| mi.textures.values())
+        .chain(perks.iter().filter_map(|perk| perk.icon.as_ref()))
+    {
+        let key = texture.to_ascii_lowercase();
+        if texture_infos.contains_key(&key) || !checked_textures.insert(key.clone()) {
+            continue;
+        }
+        let (package, _) = texture.rsplit_once('.').unwrap_or((texture, ""));
+        let path = format!("{package}.uasset");
+        let Some((container, entry_idx)) = mount.set.locate_path(&path) else {
+            warnings.push(format!("{texture}: referenced texture package missing from Relaunch"));
+            continue;
+        };
+        let result = catch_res(|| -> Result<_, String> {
+            let package_id = container.toc.chunk_ids.get(entry_idx).map_or(0, |c| c.id);
+            let raw = container.read_entry(entry_idx).map_err(|e| e.to_string())?;
+            let mut hdr = ZenPackageHeader::parse(&raw).map_err(|e| e.to_string())?;
+            hdr.populate_imported_packages(package_id, &mount.set);
+            let global = mount.global_script.as_ref();
+            let cx = PropContext::ue5(&hdr, global, mount.usmap.as_ref());
+            let export = hdr
+                .resolved_exports(global)
+                .into_iter()
+                .find(|e| {
+                    e.is_top_level
+                        && matches!(e.class_path.rsplit(['.', ':']).next(), Some("Texture2D" | "TextureCube"))
+                        && hdr.export_object_path(e.index, global).eq_ignore_ascii_case(texture)
+                })
+                .ok_or_else(|| "referenced texture export missing".to_owned())?;
+            let tex = read_texture(&raw, export.index, &cx, package_id, Some(&mount.set)).map_err(|e| e.to_string())?;
+            let bytes = encode_ue_texture(&tex)?;
+            Ok((tex, bytes))
+        });
+        match result {
+            Ok((tex, bytes)) => {
+                texture_infos.insert(key, TextureInfo::default_2d(tex.path.clone(), tex.width, tex.height));
+                textures.insert(tex.path, bytes);
+            }
+            Err(err) => warnings.push(format!("{texture}: referenced texture: {err}")),
+        }
+    }
 
     // Re-parent materials: material pack entries are keyed by bare object path (no `?ctx=`), while
     // fighter/ui entries reference them as DrawRefs (`<path>?ctx=skin` / `<path>?ctx=slate`).
@@ -663,6 +811,86 @@ pub fn install_relaunch_character(
         &vfx_palette,
     );
 
+    taunts.retain(|taunt| {
+        let supported = decoded_montages.iter().any(|montage| {
+            montage.asset_name == taunt.montage
+                && montage.segments.iter().all(|segment| anim_metas.iter().any(|clip| clip.asset_name == segment.anim))
+        });
+        if !supported {
+            warnings.push(format!("{}: missing taunt montage or animation {}", taunt.path, taunt.montage));
+        }
+        supported
+    });
+    taunts.sort_by_key(|taunt| !taunt.default);
+    install_taunts(&mut char_data, &taunts, &decoded_montages);
+    install_signature_perks(&mut char_data, &perks);
+    let _ = writeln!(log, "  signature perks: {:?}", perks.iter().map(|perk| &perk.name).collect::<Vec<_>>());
+    let mut particle_entries = IndexMap::new();
+    for (object_path, props, subobjects) in &raw_montages {
+        let name = asset_short(object_path);
+        if !taunts.iter().any(|taunt| taunt.montage == name) {
+            continue;
+        }
+        let Some(montage) = char_data.fighter.montages.get_mut(name) else { continue };
+        let Some(cues) = props.get("Notifies").and_then(UeValue::as_array) else { continue };
+        for cue in cues.iter().filter_map(UeValue::as_struct) {
+            let reference = cue
+                .get("NotifyStateClass")
+                .and_then(UeValue::as_object_path)
+                .or_else(|| cue.get("Notify").and_then(UeValue::as_object_path));
+            let Some((_, subobject)) = reference.and_then(|path| subobjects.get(&path.to_ascii_lowercase())) else {
+                continue;
+            };
+            let Some(data) = subobject.get("ParticleData").and_then(UeValue::as_struct) else { continue };
+            let Some(path) = data.get("ParticleTemplate").and_then(UeValue::as_object_path) else { continue };
+            let entry_path = crate::game::particles_path(&path);
+            if !particle_entries.contains_key(&entry_path) {
+                match catch_res(|| super::particles::convert_system(&mount, &path, &base_mat_pack, &materials)) {
+                    Ok((bytes, emitters)) => {
+                        let _ = writeln!(log, "  taunt effect {path}: {emitters} emitters");
+                        particle_entries.insert(entry_path, bytes);
+                    }
+                    Err(error) => {
+                        warnings.push(format!("taunt effect {path}: {error}"));
+                        continue;
+                    }
+                }
+            }
+            let socket = data.get("BoneName").and_then(UeValue::as_str).unwrap_or("root");
+            let time = ue_f64(cue.get("LinkValue"), ue_f64(cue.get("Time"), 0.0)).clamp(0.0, montage.length);
+            let duration = ue_f64(cue.get("Duration"), 0.05).min(montage.length - time);
+            let mut notify = build_play_vfx_notify(&path, socket, time, duration, [0.0; 3], 1.0, true);
+            notify.p.insert("UseTeamColorParam?".into(), DataValue::Bool(false));
+            montage.notifies.push(notify);
+        }
+    }
+    let audio = match cmeta.slug.rsplit('_').next().filter(|_| !audio_events.is_empty()) {
+        Some(code) => {
+            let result = open_base_pack(store_dir, &base_manifest, mvs_data::sound::BANK_KIND)
+                .and_then(|pack| pack.bytes(mvs_data::sound::INIT_BANK).map_err(|e| e.to_string()))
+                .and_then(|init| super::audio::convert_audio(&mount, code, &audio_events, &init, &mut warnings));
+            match result {
+                Ok(audio) => {
+                    let _ = writeln!(
+                        log,
+                        "  release audio: {} events, {} media entries",
+                        audio.events.len(),
+                        audio.media.len()
+                    );
+                    bind_release_voice(&mut char_data, code, donor_char, &audio.events);
+                    bind_marceline_taunt_audio(&mut char_data, &audio.events);
+                    Some(audio)
+                }
+                Err(error) => {
+                    warnings.push(format!("release audio: {error}"));
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    let _ = writeln!(log, "  taunts: {:?}", taunts.iter().map(|taunt| &taunt.slug).collect::<Vec<_>>());
+
     // 2. Build /Fighter/<key>.<key> draws JSON (including actor entries for Bat, Wings, Stake, Amp/Note).
     let fighter_json = build_fighter_entry(&char_key, &skins, &primary_body_mesh_for, &mesh_meta, &skin_mat_paths)?;
 
@@ -678,6 +906,8 @@ pub fn install_relaunch_character(
         donor_char,
         &cmeta,
         &skins,
+        &taunts,
+        &perks,
         &slate_mat_paths,
         &textures,
         &texture_infos,
@@ -746,6 +976,17 @@ pub fn install_relaunch_character(
     }
     if !ui_entries.is_empty() {
         write_kind_pack(&layer, &run, "ui", &base_manifest, "application/json", &ui_entries, &mut kinds)?;
+    }
+
+    if !particle_entries.is_empty() {
+        write_kind_pack(&layer, &run, "particles", &base_manifest, "application/json", &particle_entries, &mut kinds)?;
+    }
+    if let Some(audio) = audio {
+        for (kind, records) in [(mvs_data::sound::SOUND_KIND, audio.media), (mvs_data::sound::BANK_KIND, audio.banks)] {
+            if !records.is_empty() {
+                write_kind_pack(&layer, &run, kind, &base_manifest, "application/octet-stream", &records, &mut kinds)?;
+            }
+        }
     }
 
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
@@ -1148,6 +1389,7 @@ fn parse_char_meta(props: &IndexMap<String, UeValue>) -> DecodedCharMeta {
         display_name,
         slug,
         class_tail,
+        universe: props.get("Universe").and_then(UeValue::as_str).unwrap_or("").to_owned(),
         default_skin_path: props.get("DefaultSkin").and_then(UeValue::as_object_path),
         select_portrait_mat: props.get("CharacterSelectPortraitMaterial").and_then(UeValue::as_object_path),
         collections_portrait_mat: props.get("CollectionsPortraitMaterial").and_then(UeValue::as_object_path),
@@ -2442,7 +2684,19 @@ fn patch_char_data(
         set_exact(&mut cd.def.anim.recover, &["_hr_hardland"]);
         cd.def.anim.hr_n =
             vec![find_anim(&["_hr_01"]), find_anim(&["_hr_02"]), find_anim(&["_hr_03"]), find_anim(&["_hr_04"])];
-        cd.def.anim.looping.clear();
+        // The set's looping clips, as the vanilla importer lists them (gamedata/def.rs): the donor's list names donor
+        // clips, so rebuild it from her own remapped slots or the idle alternate loop holds its last pose.
+        let an = &cd.def.anim;
+        cd.def.anim.looping = vec![
+            an.alt_loop.clone(),
+            an.idle.clone(),
+            an.run.clone(),
+            an.fall.clone(),
+            an.crouch.clone(),
+            an.wall_idle.clone(),
+            an.fly_back.clone(),
+            an.fly_forward.clone(),
+        ];
     }
 
     // Bind `cd.def.nav` navigation montages directly to Marceline's exact `C031_Nav_*` / `C031_Evade_*` clips.
@@ -3972,7 +4226,7 @@ fn patch_char_data(
                 }
             } else {
                 let t0 = (new_len * 0.20).min((new_len - 0.06).max(0.0));
-                let dur = (new_len * 0.28).clamp(0.08, (new_len - t0).max(0.06));
+                let dur = (new_len * 0.28).max(0.08).min((new_len - t0).max(0.06));
                 let n = build_default_hitframe_notify(&src.asset_name, t0, dur, uses_guitar, base_slot_hint);
                 push_hit(&mut mtg.notifies, n, 0);
             }
@@ -4381,7 +4635,7 @@ fn patch_char_data(
         } else if !d_spans.is_empty() && !is_gnd_neutral_special && !is_stake_throw {
             d_spans
         } else if fallback_demon {
-            vec![(0.0, (new_len - 0.12).clamp(0.20, new_len.max(0.05)))]
+            vec![(0.0, (new_len - 0.12).max(0.20).min(new_len))]
         } else {
             Vec::new()
         };
@@ -5239,6 +5493,8 @@ fn build_ui_entries(
     donor_char: &str,
     cmeta: &DecodedCharMeta,
     skins: &[DecodedSkinMeta],
+    taunts: &[RelaunchTaunt],
+    perks: &[RelaunchPerk],
     slate_mat_paths: &IndexSet<String>,
     textures: &IndexMap<String, Vec<u8>>,
     texture_infos: &IndexMap<String, TextureInfo>,
@@ -5300,7 +5556,6 @@ fn build_ui_entries(
         let mut portrait_key = portrait_mat_path.as_deref().map(|p| reg_mat(&mut root, p));
         let collections_key = collections_mat_path.as_deref().map(|p| reg_mat(&mut root, p));
         let thumb_key = portrait_tex_path.as_deref().map(|p| reg_tex(&mut root, p));
-
         // Fallback to donor portrait key if no slate portrait material was re-parented.
         let donor_portrait = root
             .get("roster")
@@ -5342,6 +5597,20 @@ fn build_ui_entries(
             }));
         }
 
+        for perk in perks {
+            let icon =
+                perk.icon.as_deref().filter(|path| textures.contains_key(*path)).map(|path| reg_tex(&mut root, path));
+            if let Some(items) = root.get_mut("perks").and_then(|v| v.as_object_mut()) {
+                items.insert(
+                    perk.id.clone(),
+                    serde_json::json!({
+                        "slug": perk.slug, "name": perk.name, "description": perk.description,
+                        "category": 3, "level": "Unsized", "icon": icon, "fighter": char_key,
+                    }),
+                );
+            }
+        }
+
         // 1. Add to top-level `fighters[char_key]`
         if let Some(fighters) = root.get_mut("fighters").and_then(|v| v.as_object_mut()) {
             let mut f_entry = fighters.get(donor_char).cloned().unwrap_or_else(|| serde_json::json!({}));
@@ -5358,10 +5627,23 @@ fn build_ui_entries(
                     }),
                 );
                 obj.insert("skins".into(), serde_json::Value::Array(skin_infos));
+                if let Some(loadout) = obj.get_mut("perks").and_then(|v| v.as_object_mut())
+                    && let Some(lists) = loadout.get_mut("lists").and_then(|v| v.as_array_mut())
+                    && let Some(signatures) = lists.get_mut(3)
+                {
+                    *signatures = serde_json::json!(perks.iter().map(|perk| &perk.id).collect::<Vec<_>>());
+                    if let Some(picks) = loadout.get_mut("recommended").and_then(|v| v.as_array_mut())
+                        && let Some(signature) = picks.first_mut()
+                    {
+                        *signature = serde_json::json!(perks.first().map_or("", |perk| perk.id.as_str()));
+                    }
+                }
                 if let Some(ck) = &collections_key {
                     obj.insert("collectionsPortrait".into(), serde_json::json!(ck));
                 }
-                obj.insert("bio".into(), serde_json::json!(""));
+                for field in ["bio", "moves", "arcade", "arcadeIcon", "backgroundColor"] {
+                    obj.remove(field);
+                }
             }
             fighters.insert(char_key.to_owned(), f_entry);
         }
@@ -5381,11 +5663,43 @@ fn build_ui_entries(
                 obj.insert("class".into(), serde_json::json!(cmeta.class_tail));
                 obj.insert("fighter".into(), serde_json::json!(char_key));
                 obj.insert("experimental".into(), serde_json::json!(true));
+                for field in ["bio", "difficulty", "type", "property", "backgroundColor"] {
+                    obj.remove(field);
+                }
+                if cmeta.universe.ends_with("::AdventureTime") {
+                    obj.insert("property".into(), serde_json::json!("Adventure Time"));
+                }
                 if let Some(ck) = &collections_key {
                     obj.insert("collectionsPortrait".into(), serde_json::json!(ck));
                 }
             }
             roster.push(tile);
+        }
+
+        // The emote pickers look up the object name in the menu bundle.
+        for taunt in taunts {
+            if let Some(path) = taunt.thumb.as_deref().filter(|path| textures.contains_key(*path)) {
+                reg_tex(&mut root, path);
+            }
+            if let Some(path) = taunt.icon.as_deref().filter(|path| slate_mat_paths.contains(*path)) {
+                reg_mat(&mut root, path);
+            }
+        }
+        // Register playable taunts using only converted thumbnail assets.
+        if let Some(items) = root.get_mut("cosmetics").and_then(|v| v.get_mut("taunt")).and_then(|v| v.as_array_mut()) {
+            items.extend(taunts.iter().map(|taunt| {
+                serde_json::json!({
+                    "path": taunt.path,
+                    "slug": taunt.slug,
+                    "name": taunt.name,
+                    "fighter": char_key,
+                    "char_slug": cmeta.slug,
+                    "def": taunt.default,
+                    "thumb": taunt.thumb.as_ref().filter(|path| textures.contains_key(*path)),
+                    "icon": taunt.icon.as_ref().filter(|path| slate_mat_paths.contains(*path)),
+                    "rarity": taunt.rarity.as_deref().unwrap_or("None"),
+                })
+            }));
         }
 
         // 3. Register in top-level `cosmetics.characters`
@@ -5398,8 +5712,11 @@ fn build_ui_entries(
                 serde_json::json!({
                     "key": char_key,
                     "fighter": char_key,
-                    "taunts": [],
-                    "default_taunt": { "slug": "", "path": "" },
+                    "taunts": taunts.iter().map(|taunt| &taunt.slug).collect::<Vec<_>>(),
+                    "default_taunt": taunts.first().map_or_else(
+                        || serde_json::json!({ "slug": "", "path": "" }),
+                        |taunt| serde_json::json!({ "slug": taunt.slug, "path": taunt.path }),
+                    ),
                 }),
             );
         }
@@ -5472,6 +5789,257 @@ fn ue_f64(v: Option<&UeValue>, default: f64) -> f64 {
         Some(UeValue::Int(x)) => *x as f64,
         Some(UeValue::UInt(x)) => *x as f64,
         _ => default,
+    }
+}
+
+fn bind_release_voice(cd: &mut CharData, code: &str, donor: &str, events: &std::collections::BTreeSet<String>) {
+    use mvs_data::tables::{SkinAudio, SkinAudioSkin};
+
+    let code = code.to_ascii_lowercase();
+    let donor_vo = format!("vo_{donor}_");
+    let voice = |event: &str| {
+        let tail = event.strip_prefix(&donor_vo)?;
+        let converted = format!("vo_{code}_{tail}");
+        events.contains(&converted).then_some(converted)
+    };
+    // Preserve Classic's shared aliases where both builds name the same voice cue. Character-specific
+    // dialogue tags and timing will come from the Relaunch VO table when its Blueprint row schema is decoded.
+    if let Some(rows) = cd.fighter.vo.as_mut() {
+        rows.retain_mut(|(_, tags, _, event, time)| {
+            if !tags.is_empty() {
+                return false;
+            }
+            let Some(converted) = event.as_deref().and_then(voice) else { return false };
+            *event = Some(converted);
+            *time = None;
+            true
+        });
+    }
+    let donor_sfx = format!("sfx_cha_{donor}_");
+    let sfx = |event: &str| {
+        let tail = event.strip_prefix(&donor_sfx)?;
+        let converted = format!("sfx_cha_{code}_{tail}");
+        events.contains(&converted).then_some(converted)
+    };
+    let baked = &mut cd.def.sfx;
+    for event in [&mut baked.vo_jump, &mut baked.vo_land, &mut baked.vo_evade, &mut baked.vo_death] {
+        if event.as_deref().is_some_and(|name| name.starts_with(&donor_vo)) {
+            *event = event.as_deref().and_then(voice);
+        }
+    }
+    for event in [
+        &mut baked.jump,
+        &mut baked.jump_double,
+        &mut baked.land,
+        &mut baked.wall_attach,
+        &mut baked.wall_exit,
+        &mut baked.wall_jump,
+        &mut baked.crouch_enter,
+        &mut baked.crouch_exit,
+    ] {
+        if let Some(replacement) = sfx(event) {
+            *event = replacement;
+        }
+    }
+    for components in [&mut cd.fighter.components.pawn, &mut cd.fighter.components.base] {
+        for component in components.values_mut() {
+            if let DataValue::Obj(p) = &mut component.p {
+                for (key, value) in p {
+                    if key.starts_with("VO_") && value.as_str().is_some_and(|name| name.starts_with(&donor_vo)) {
+                        *value = value.as_str().and_then(voice).map_or(DataValue::Null, DataValue::Str);
+                    } else if key.starts_with("SFX_")
+                        && let Some(replacement) = value.as_str().and_then(sfx)
+                    {
+                        *value = DataValue::Str(replacement);
+                    }
+                }
+            }
+        }
+    }
+    for montage in cd.fighter.montages.values_mut() {
+        for notify in &mut montage.notifies {
+            if let Some(event) = notify.p.get_mut("AkEvent")
+                && let Some(replacement) = event.as_str().and_then(voice)
+            {
+                *event = DataValue::Str(replacement);
+            }
+        }
+    }
+    let rows = cd.fighter.skins.iter().flat_map(|skins| skins.keys());
+    let skins = std::iter::once(&cd.fighter.skin.name)
+        .chain(rows)
+        .map(|skin| {
+            (
+                skin.clone(),
+                SkinAudioSkin {
+                    audio_name: code.clone(),
+                    vo: String::new(),
+                    ally: String::new(),
+                    enemy: String::new(),
+                    events: Vec::new(),
+                },
+            )
+        })
+        .collect();
+    cd.skin_audio = Some(SkinAudio { default: code, skins, vo: IndexMap::new() });
+}
+
+fn bind_marceline_taunt_audio(cd: &mut CharData, events: &std::collections::BTreeSet<String>) {
+    let cues = [
+        ("C031_Taunt_Default_Montage", "sfx_cha_c031_emote_taunt_default_enter", 0.0, 0.0),
+        ("C031_Taunt_Default_Montage", "sfx_cha_c031_emote_taunt_default_loop", 5.25, 4.18),
+        ("C031_Emote_Taunt_Guitar_Montage", "sfx_cha_c031_emote_taunt_guitar_enter", 0.0, 0.0),
+        ("C031_Emote_Taunt_Guitar_Montage", "sfx_cha_c031_emote_taunt_guitar_loop", 2.76, 0.9),
+        ("C031_Musical_Taunt_Enter_Montage", "sfx_cha_c031_emote_guitar_intro_01", 0.0, 0.0),
+    ];
+    for (montage, event, time, duration) in cues {
+        if let Some(montage) = cd.fighter.montages.get_mut(montage)
+            && events.contains(event)
+        {
+            let continuous = duration > 0.0;
+            montage.notifies.push(Notify {
+                cls: if continuous { "Ak_Continuous_C" } else { "Ak_OneShot_C" }.into(),
+                inst: None,
+                t: time,
+                dur: duration,
+                state: continuous,
+                tick: NotifyTick::Queued,
+                track: 7,
+                p: [("AkEvent".into(), DataValue::Str(event.into()))].into_iter().collect(),
+                seq: None,
+                slot: None,
+            });
+        }
+    }
+}
+
+fn install_signature_perks(cd: &mut CharData, perks: &[RelaunchPerk]) {
+    use mvs_data::tables::{PerkEntry, PerkTable};
+
+    if perks.is_empty() {
+        cd.perks = None;
+        return;
+    }
+    let mut table = PerkTable { perks: IndexMap::new(), buffs: IndexMap::new(), actors: None };
+    for perk in perks {
+        table.perks.insert(perk.id.clone(), PerkEntry { buffs: vec![perk.buff.clone()], spawn_on_allies: false });
+        let mut props = DataProps::new();
+        props.insert("MaxStacks".into(), DataValue::Num(1.0));
+        table.buffs.insert(perk.buff.clone(), props);
+    }
+    cd.perks = Some(table);
+}
+
+fn install_taunts(cd: &mut CharData, taunts: &[RelaunchTaunt], montages: &[DecodedMontage]) {
+    if taunts.is_empty() {
+        return;
+    }
+    let attack_groups = cd
+        .def
+        .taunts
+        .iter()
+        .filter_map(|taunt| cd.fighter.montages.get(&taunt.montage))
+        .flat_map(|montage| &montage.notifies)
+        .find_map(|notify| notify.p.get("BranchGroups").filter(|_| notify.cls == "AnimNotify_BranchWindow_C").cloned());
+    let table = cd.fighter.taunt_table.get_or_insert_with(IndexMap::new);
+    table.retain(|_, entry| entry.sticker.is_some());
+    cd.def.taunts.clear();
+    for taunt in taunts {
+        let Some(source) = montages.iter().find(|montage| montage.asset_name == taunt.montage) else {
+            continue;
+        };
+        let conds = if taunt.grounded { vec!["PlayerOnGroundCondition_C".into()] } else { Vec::new() };
+        let prop = cd.def.sub_hidden.iter().find(|tag| tag.as_str() == "guitar");
+        let uses_guitar = source.segments.iter().any(|segment| {
+            let name = segment.anim.to_ascii_lowercase();
+            name.contains("_taunt_guitar_") || name.contains("_musical_taunt_")
+        });
+        let cancel_at = 0.12_f64.min(source.length * 0.5);
+        let mut branches: DataProps = [
+            ("CanBranchToEvade".into(), DataValue::Bool(true)),
+            ("CanBranchToJump".into(), DataValue::Bool(true)),
+            ("CanBranchToTaunt".into(), DataValue::Bool(true)),
+            ("Immediate".into(), DataValue::Bool(true)),
+        ]
+        .into_iter()
+        .collect();
+        if let Some(groups) = &attack_groups {
+            branches.insert("BranchGroups".into(), groups.clone());
+        }
+        let mut notifies =
+            [("AnimNotify_BranchWindow_C", branches), ("AnimNotify_MovementStopAnim_C", DataProps::new())]
+                .into_iter()
+                .map(|(cls, p)| Notify {
+                    cls: cls.into(),
+                    inst: None,
+                    t: cancel_at,
+                    dur: source.length - cancel_at,
+                    state: true,
+                    tick: NotifyTick::Queued,
+                    track: 4,
+                    p,
+                    seq: None,
+                    slot: None,
+                })
+                .collect::<Vec<_>>();
+        if let Some(tag) = prop.filter(|_| uses_guitar) {
+            notifies.push(Notify {
+                cls: "AnimNotify_SetSubmeshVisibility_C".into(),
+                inst: None,
+                t: 0.0,
+                dur: source.length,
+                state: true,
+                tick: NotifyTick::Queued,
+                track: 6,
+                p: [
+                    ("SubmeshTag".into(), DataValue::Str(tag.clone())),
+                    ("Visible".into(), DataValue::Bool(true)),
+                    ("ReverseAtNotifyEnd".into(), DataValue::Bool(true)),
+                    ("ReverseWhenAnimBlendsOut".into(), DataValue::Bool(true)),
+                ]
+                .into_iter()
+                .collect(),
+                seq: None,
+                slot: None,
+            });
+        }
+        cd.fighter.montages.insert(
+            taunt.montage.clone(),
+            Montage {
+                name: taunt.montage.clone(),
+                length: source.length,
+                blend_in: 0.1,
+                blend_out: 0.15,
+                auto_blend_out: true,
+                blend_out_trigger_time: -1.0,
+                blend_out_option: None,
+                rate_scale: source.rate_scale,
+                // Play the source clips in order once until its loop controls are ported.
+                sections: vec![Section { name: "Default".into(), next: None, t: 0.0 }],
+                slots: vec![Slot {
+                    slot: "DefaultSlot".into(),
+                    segments: source.segments.clone(),
+                    empty_segments: None,
+                    additive: None,
+                }],
+                notifies,
+                group: Some("DefaultGroup".into()),
+                holds_source: None,
+                keeps_nav: None,
+                skin_slot_notifies: Vec::new(),
+            },
+        );
+        cd.def.taunts.push(Taunt { montage: taunt.montage.clone(), conds: conds.clone() });
+        table.insert(
+            asset_short(&taunt.path).to_owned(),
+            TauntEntry {
+                slug: taunt.slug.clone(),
+                montage: Some(taunt.montage.clone()),
+                conds,
+                priority: 0.0,
+                sticker: None,
+            },
+        );
     }
 }
 

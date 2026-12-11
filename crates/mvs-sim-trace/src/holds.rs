@@ -61,13 +61,25 @@ impl Plain for HoldOwn {
     fn to_value(&self, x: &Wx) -> Value {
         match self {
             HoldOwn::None => Value::Null,
+            HoldOwn::MarcelineBite => Value::Str("marcelineBite".to_owned()),
             HoldOwn::JakEat(o) => o.to_value(x),
+            HoldOwn::MarcelineAirGrab { release_at } => crate::conv::obj(vec![("marcelineReleaseAt", release_at.to_value(x))]),
         }
     }
     fn load_value(&mut self, v: &Value, l: &mut Lx) {
+        if matches!(v, Value::Str(s) if s == "marcelineBite") {
+            *self = HoldOwn::MarcelineBite;
+            return;
+        }
+        if let Value::Obj(o) = v && let Some(value) = o.get("marcelineReleaseAt") {
+            let mut release_at = 0;
+            release_at.load_value(value, l);
+            *self = HoldOwn::MarcelineAirGrab { release_at };
+            return;
+        }
         let mut o = match self {
             HoldOwn::JakEat(o) => *o,
-            HoldOwn::None => Default::default(),
+            HoldOwn::None | HoldOwn::MarcelineAirGrab { .. } | HoldOwn::MarcelineBite => Default::default(),
         };
         o.load_value(v, l);
         *self = HoldOwn::JakEat(o);

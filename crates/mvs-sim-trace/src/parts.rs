@@ -1255,6 +1255,13 @@ fn perk_put(p: &PerkExt, x: &Wx) -> Value {
         }
         PerkExt::Detonate { latch } => obj(vec![("latch", v(latch))]),
         PerkExt::Grounded { left, charged } => obj(vec![("charged", v(charged)), ("left", v(left))]),
+        PerkExt::Empress { victim, throw_at, lifesteal_until, ready_at } => {
+            obj(vec![("victim", v(victim)), ("throwAt", v(throw_at)), ("lifestealUntil", v(lifesteal_until)), ("readyAt", v(ready_at))])
+        }
+        PerkExt::WindCooldown { ready_at } => obj(vec![("readyAt", v(ready_at))]),
+        PerkExt::Bard { center, charged_at, ends_at } => {
+            obj(vec![("center", v(center)), ("chargedAt", v(charged_at)), ("endsAt", v(ends_at))])
+        }
     }
 }
 
@@ -1318,6 +1325,23 @@ fn perk_load(p: &mut PerkExt, o: &Obj, l: &mut Lx) {
             ext_key(o, "charged", charged, l);
             ext_key(o, "left", left, l);
             &["charged", "left"]
+        }
+        PerkExt::Empress { victim, throw_at, lifesteal_until, ready_at } => {
+            ext_key(o, "victim", victim, l);
+            ext_key(o, "throwAt", throw_at, l);
+            ext_key(o, "lifestealUntil", lifesteal_until, l);
+            ext_key(o, "readyAt", ready_at, l);
+            &["victim", "throwAt", "lifestealUntil", "readyAt"]
+        }
+        PerkExt::WindCooldown { ready_at } => {
+            ext_key(o, "readyAt", ready_at, l);
+            &["readyAt"]
+        }
+        PerkExt::Bard { center, charged_at, ends_at } => {
+            ext_key(o, "center", center, l);
+            ext_key(o, "chargedAt", charged_at, l);
+            ext_key(o, "endsAt", ends_at, l);
+            &["center", "chargedAt", "endsAt"]
         }
     };
     check_keys(o, keys, l);

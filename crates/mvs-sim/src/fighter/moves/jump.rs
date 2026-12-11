@@ -478,7 +478,12 @@ fn fast_fall_block(w: &World, f: FighterId) -> bool {
 /// `fastFallStacks`: the BPI_SetBlockFastFall callers.
 // Deviation: BPI_SetBlockFastFall writes one bool, so the build keeps the last writer's; the port ORs the writers.
 fn fast_fall_stacks(w: &World, f: FighterId) -> bool {
-    has_active(w, f, crate::name!("AnimNotify_BlockFastFall_C"), -1.0)
+    let arya_stun = w.fighter(f).ch == crate::name!("arya")
+        && crate::combat::buffs::has_buff(w, f, crate::name!("Buff_Arya_FallingFacade_C"))
+        && w.names.get("Arya_DisguiseAttack_Air_montage").is_some_and(|name| {
+            crate::fighter::anim::montages::montage_is_active(w, f, name)
+        });
+    (!arya_stun && has_active(w, f, crate::name!("AnimNotify_BlockFastFall_C"), -1.0))
         || crate::chars::iron_giant::giant_hover_fast_fall_block(w, f)
         || fly_is_flying(w, f)
         || buff_block_fast_fall(w, f)

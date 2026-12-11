@@ -296,13 +296,57 @@ pub fn index(store: &mvs_store::Store) -> Result<Arc<Index>, DataError> {
     shared(store, path::INDEX)
 }
 
+/// The optional Arya signature perk pack is enabled by its versioned drop-in file.
+pub fn arya_perks_enabled(store: &mvs_store::Store) -> bool {
+    store.dir().parent().is_some_and(|root| {
+        std::fs::read_to_string(root.join("mods").join("Arya-Extra-Perks.mvsperks"))
+            .is_ok_and(|text| text.trim() == "arya-extra-perks-v1")
+    })
+}
+
+/// The signature perk id, buff class, name, and description for the optional Arya pack.
+pub const ARYA_EXTRA_PERKS: &[(&str, &str, &str, &str)] = &[
+    ("Perk_Arya_QuickDraw", "Buff_Arya_QuickDraw_C", "Quick Draw",
+        "Cancel normal attacks and Up Special into a ready dagger throw with Side Special."),
+    ("Perk_Arya_FallingFacade", "Buff_Arya_FallingFacade_C", "Falling Facade",
+        "Press Down in the air to fast fall during Arya’s face stun."),
+];
+
 /// A character key's untuned store data, cached once per store ([`shared`]).
 pub fn raw_char_data(store: &mvs_store::Store, key: &str) -> Result<Arc<CharData>, DataError> {
     let p = path::char(key);
     if !store.kind(KIND)?.has(&p) {
         return Err(DataError::NoChar(key.to_owned()));
     }
-    shared(store, &p)
+    let base: Arc<CharData> = shared(store, &p)?;
+    let variants = store.skin_mods().filter_map(|skin| skin.fighters.get(key)).flatten();
+    let mut patched = None;
+    for variant in variants {
+        let Ok(look) = serde_json::from_value::<fighter::SkinLook>(variant.look.clone()) else { continue };
+        let char = patched.get_or_insert_with(|| CharData::clone(&base));
+        char.fighter.skins.get_or_insert_with(IndexMap::new).entry(variant.name.clone()).or_insert(look);
+    }
+    for pack in store.skin_mods().filter_map(|skin| skin.taunts.get(key)) {
+        let char = patched.get_or_insert_with(|| CharData::clone(&base));
+        for (name, montage) in &pack.montages {
+            let Ok(montage) = serde_json::from_value(montage.clone()) else { continue };
+            char.fighter.montages.entry(name.clone()).or_insert(montage);
+        }
+        for (name, entry) in &pack.table {
+            let Ok(entry) = serde_json::from_value::<fighter::TauntEntry>(entry.clone()) else { continue };
+            char.fighter.taunt_table.get_or_insert_with(IndexMap::new).entry(name.clone()).or_insert(entry);
+        }
+    }
+    if key == "arya" && arya_perks_enabled(store) {
+        let character = patched.get_or_insert_with(|| CharData::clone(&base));
+        if let Some(table) = character.perks.as_mut() {
+            for &(id, buff, _, _) in ARYA_EXTRA_PERKS {
+                table.perks.insert(id.to_owned(), tables::PerkEntry { buffs: vec![buff.to_owned()], spawn_on_allies: false });
+                table.buffs.entry(buff.to_owned()).or_default();
+            }
+        }
+    }
+    Ok(patched.map_or(base, Arc::new))
 }
 
 /// A character key's data, with any live `<key>.tune.json` overlay applied when it is a custom character

@@ -176,6 +176,10 @@ pub const MENU_BACKGROUND: &str = "Menu Background";
 /// The Expert bot, the port's own level above Hard: its entry in the Lab's bot menu and the title of the Arcade's
 /// Expert card.
 pub const EXPERT: &str = "Expert";
+/// The Lab Tools' directional influence override for enemy bots.
+pub const LAB_ENEMY_DI: &str = "Enemy DI";
+pub const LAB_ENEMY_DI_OPTIONS: [&str; mvs_sim::world::flow::LabDi::ALL.len()] =
+    ["Bot Input", "Neutral", "Toward", "Away", "Up", "Down"];
 /// Its entry in the custom game's bot difficulty menu (the build's rows read "Very Easy Difficulty" .. "Hard
 /// Difficulty").
 pub const EXPERT_DIFFICULTY: &str = "Expert Difficulty";

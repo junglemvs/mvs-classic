@@ -711,6 +711,8 @@ pub const MODS_ORDER: &str = "A mod lower in the list wins over the ones above i
 pub const NOT_APPLIED: &str = "Not applied yet";
 pub const MOVE_UP: &str = "Move up";
 pub const MOVE_DOWN: &str = "Move down";
+pub const CHARACTER_MOD_INSTALLED: &str = "Character mod installed";
+
 pub const BACK_TO_MODS: &str = "Back to the list";
 pub const MOD_FILES: &str = "Its files";
 pub const MOD_FILES_LATER: &str = "Its files are listed once it is applied.";

@@ -54,6 +54,7 @@ const USAGE: &str = "mvs-import [--paks <dir>] <command>
                                      over the paks of --mods, else every pak of --mods in name order; none: the
                                      layer deleted); prints the report
   chars inspect|apply|clear ...      inspect custom character .paks or build/clear the opt-in <store>/chars/ layer
+  import-relaunch-char <dir> [options]   convert a local Relaunch character into a Classic store layer
   inspect-relaunch <dir> [options]   inspect a local UE5 2024-2025 relaunch install (.utoc/.ucas, Zen headers)
   layer-check --store <dir> --whole <dir>
                                      the layer of --store against --whole, the same kinds imported whole over the
@@ -85,6 +86,7 @@ fn main() {
         Some("compare") => cmd_compare(&mut args[1..].to_vec()),
         Some("mods") => mods::cmd_mods(paks, &mut args[1..].to_vec()),
         Some("chars") => chars::cmd_chars(paks, &mut args[1..].to_vec()),
+        Some("import-relaunch-char") => mvs_import::relaunch::run_import_relaunch_char(args[1..].to_vec()),
         Some("inspect-relaunch") => relaunch::cmd_inspect_relaunch(&mut args[1..].to_vec()),
         Some("layer-check") => mods::cmd_layer_check(&mut args[1..].to_vec()),
         Some("same-entries") => mods::cmd_same_entries(&mut args[1..].to_vec()),

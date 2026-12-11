@@ -350,11 +350,10 @@ pub struct Fx {
     /// up a puff of snow (`snow_puff`). Set by the caller before the first step.
     pub snowy: bool,
     meshes: Arc<Pack>,
-    /// The fighter and material kinds, for the characters' draws a module's component meshes take materials from.
-    fighter_pack: Arc<Pack>,
-    material_pack: Arc<Pack>,
+    /// The same store the fighter renderer uses to resolve stock and installed skin variants.
+    store: mvs_store::Store,
     /// By character key, loaded at the first ask or the warm-up (None: the fighter kind has no entry).
-    draws: IndexMap<String, Option<FighterDraws>>,
+    draws: IndexMap<String, Option<Arc<FighterDraws>>>,
     /// The spline meshes' sources by mesh path, read at the first ask or the warm-up (None: not readable).
     splines: IndexMap<String, Option<Arc<crate::cmesh::SplineSource>>>,
     rigs: IndexMap<String, Option<Rig>>,
@@ -373,6 +372,7 @@ pub struct Fx {
     ring_outs: ring_out::RingOuts,
     started: bool,
     di_ended: Vec<SystemId>,
+    bard_zones: IndexMap<i32, SystemId>,
     /// By the actor's sequence number.
     projectiles: IndexMap<i32, ProjFxState>,
     /// Every character's and shared class's module (taken out while its hooks run).
@@ -453,8 +453,7 @@ impl Fx {
             camera: None,
             snowy: false,
             meshes: store.kind("mesh")?,
-            fighter_pack: store.kind("fighter")?,
-            material_pack: store.kind("material")?,
+            store: store.clone(),
             draws: IndexMap::new(),
             splines: IndexMap::new(),
             rigs: IndexMap::new(),
@@ -469,6 +468,7 @@ impl Fx {
             ring_outs: ring_out::RingOuts::new(seed),
             started: false,
             di_ended: Vec::new(),
+            bard_zones: IndexMap::new(),
             projectiles: IndexMap::new(),
             chars: CharFx::all(),
             decals: Vec::new(),
@@ -582,12 +582,12 @@ impl Fx {
     /// once, without an entry.
     pub(crate) fn draws(&mut self, key: &str) -> Option<&FighterDraws> {
         if !self.draws.contains_key(key) {
-            let d = FighterDraws::read(&self.fighter_pack, self.material_pack.clone(), key)
+            let d = FighterDraws::shared(&self.store, key)
                 .map_err(|e| eprintln!("warning: the draws of {key}: {e}"))
                 .ok();
             self.draws.insert(key.to_owned(), d);
         }
-        self.draws.get(key).and_then(Option::as_ref)
+        self.draws.get(key).and_then(Option::as_deref)
     }
 
     /// The spline source of mesh `path` (crate::cmesh::SplineSource), read at the first ask.
@@ -712,6 +712,20 @@ impl Fx {
         // smoke trails, the modules' actors, the heal, the modules' places, the projectiles' components, the PlayVFX
         // systems' hitpause dilation, the particle tick, then the modules' after-tick.
         self.tick_di_visuals();
+        self.bard_zones.retain(|&id, handle| {
+            let active = world.by_id(id).is_some_and(|fighter| {
+                let pawn = world.fighter(fighter);
+                pawn.life.dead == 0.0 && pawn.buffs.buffs.iter().any(|buff| {
+                    matches!(buff.ext, mvs_sim::combat::BuffExt::Perk(
+                        mvs_sim::combat::perks::PerkExt::Bard { charged_at, ends_at, .. }
+                    ) if (charged_at..ends_at).contains(&world.flow.tick))
+                })
+            });
+            if !active {
+                self.player.deactivate(*handle);
+            }
+            active && self.player.alive(*handle)
+        });
         // (ahead of the events: a new projectile's view placed, its class view's components made)
         self.place_class_items(world, true);
         for e in &world.events {
@@ -751,6 +765,7 @@ impl Fx {
         let player = &self.player;
         self.followers.retain(|(h, _)| player.alive(*h));
         self.di_ended.clear();
+        self.bard_zones.clear();
         self.projectiles.clear();
         self.seconds.clear();
         self.ko_anchors.clear();
@@ -1774,7 +1789,10 @@ impl Fx {
     // Unverified: the component is started when it is shown and killed when it is hidden.
     fn item_trail(&mut self, w: &World, id: ItemId, hidden: bool) {
         let it = w.actors.items.get(id).expect("a live item");
-        if !it.thrown || it.holder >= 0 {
+        let actor = ActorRef::Item(id);
+        let note = it.class == mvs_sim::actors::ItemClass::MarcelineNote;
+        let shown = if note { mvs_view::actors::item_shown(w, it) } else { it.thrown && it.holder < 0 };
+        if !shown {
             if let Some(h) = self.item_fx.shift_remove(&id).and_then(|r| r.h) {
                 self.player.kill(h);
             }
@@ -1790,13 +1808,26 @@ impl Fx {
             }
             return;
         }
+        if note && !self.actor_bones.contains_key(&actor) {
+            return;
+        }
         self.item_fx.insert(id, ItemFx { h: None, hid: false, seen: true });
         let def = it.def(&w.data);
         let Some(c) = def.components.get("ParticleSystem").and_then(|c| c.as_obj()) else { return };
         let Some(template) = text(c, "Template").map(str::to_owned) else { return };
         let rel = xyz(c.get("RelativeLocation"), 0.0);
         let team = it.owner.map_or(0.0, |o| self.team(w.fighter(o).id));
-        let f = Follow::Actor { turned: true, a: ActorRef::Item(id), rel, rel_rot: IDENTITY, scale: [1.0; 3] };
+        let f = if note {
+            Follow::Bone {
+                a: actor,
+                bone: mvs_view::actors::MARCELINE_NOTE_EFFECT_BONE.to_owned(),
+                loc: rel,
+                rel: IDENTITY,
+                scale: xyz(c.get("RelativeScale3D"), 1.0),
+            }
+        } else {
+            Follow::Actor { turned: true, a: actor, rel, rel_rot: IDENTITY, scale: [1.0; 3] }
+        };
         let h = self.spawn_follow(w, &template, f, 1.0, &[("Team", team)]);
         if hidden && let Some(h) = h {
             self.player.set_visible(h, false);
@@ -2023,6 +2054,33 @@ impl Fx {
                     h1 = self.attach_to_mesh(w, id, "PS_DustWallGrab", "None", f, &[]);
                 }
                 self.pawns[&id].wall = [h0, h1];
+            }
+            MoveFxKind::MarcelineBardZone => {
+                if !self.bard_zones.contains_key(&id)
+                    && let Some(handle) = self.player.spawn(
+                        "PS_Garnet_SPN_Singing_Activate", [0.0, -x, y], [0.0; 3], [1.25; 3], &[("Team", self.team(id))],
+                    )
+                {
+                    self.bard_zones.insert(id, handle);
+                }
+            }
+            MoveFxKind::MarcelineWindRight
+            | MoveFxKind::MarcelineWindLeft
+            | MoveFxKind::MarcelineWindUp
+            | MoveFxKind::MarcelineWindDown => {
+                let direction = match kind {
+                    MoveFxKind::MarcelineWindRight => 0.0,
+                    MoveFxKind::MarcelineWindLeft => 180.0,
+                    MoveFxKind::MarcelineWindUp => 90.0,
+                    _ => -90.0,
+                };
+                self.player.spawn(
+                    "PS_C023A_UmbrellaWindBurst",
+                    [0.0, -x, y],
+                    [direction, 0.0, 0.0],
+                    [0.72; 3],
+                    &[],
+                );
             }
             // SFX_Wall_Exit: DestroyComponent on both.
             MoveFxKind::WallOff => {

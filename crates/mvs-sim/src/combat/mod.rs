@@ -82,13 +82,18 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
         crate::actors::ProjectileClass::CustomProjectileB,
         crate::actors::ProjectileClass::CustomProjectileC,
     ] {
+        let mut hooks = crate::registry::entries::ProjectileHooks::default();
+        if class == crate::actors::ProjectileClass::CustomProjectileB {
+            hooks.construct = Some(perks::tornado_construct);
+            hooks.step = Some(perks::tornado_step);
+        }
         r.actors.enter(
             class.name(),
             crate::registry::ActorEntry {
                 foreign_owner: true,
                 ..crate::registry::ActorEntry::new(
                     crate::actors::ActorClass::Projectile(class),
-                    crate::registry::ActorHooks::Projectile(crate::registry::entries::ProjectileHooks::default()),
+                    crate::registry::ActorHooks::Projectile(hooks),
                 )
             },
         )?;

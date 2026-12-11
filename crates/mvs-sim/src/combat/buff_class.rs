@@ -341,11 +341,14 @@ pub enum BuffClass {
     GauntletBurningCombo,
     GauntletGrappler,
     GauntletOverclock,
+    MarcelineEmpress,
+    MarcelineBard,
+    MarcelineWindTunnels,
 }
 
 impl BuffClass {
     /// Every class, in the order of the variants.
-    pub const ALL: [BuffClass; 297] = [
+    pub const ALL: [BuffClass; 300] = [
         BuffClass::BuffInvisibility,
         BuffClass::BuffInvisibilityFog,
         BuffClass::BuffInvulnerable,
@@ -643,6 +646,9 @@ impl BuffClass {
         BuffClass::GauntletBurningCombo,
         BuffClass::GauntletGrappler,
         BuffClass::GauntletOverclock,
+        BuffClass::MarcelineEmpress,
+        BuffClass::MarcelineBard,
+        BuffClass::MarcelineWindTunnels,
     ];
 
     /// The class of a Blueprint class name: a registered one by its name, else the data's (`None`: the name is not
@@ -965,6 +971,9 @@ impl BuffClass {
             BuffClass::GauntletBurningCombo => "Buff_GauntletBurningCombo_C",
             BuffClass::GauntletGrappler => "Buff_GauntletGrappler_C",
             BuffClass::GauntletOverclock => "Buff_GauntletOverclock_C",
+            BuffClass::MarcelineEmpress => "Perk_C031_Empress_C",
+            BuffClass::MarcelineBard => "Perk_C031_Bard_C",
+            BuffClass::MarcelineWindTunnels => "Perk_C031_WindTunnels_C",
         })
     }
 }

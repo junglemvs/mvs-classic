@@ -623,7 +623,7 @@ pub fn max_walk(w: &World, f: FighterId) -> Real {
         gliding = crate::chars::iron_giant::giant_gliding(w, f);
     }
     let v = if gliding { v * crate::math::narrow(def.hover_speed_mult) } else { v };
-    v * crate::world::own_rules::water_speed(w, f) // (the port's own Flood)
+    v * crate::world::own_rules::water_speed(w, f) * crate::combat::perks::bard_speed(w, f)
 }
 
 /// `inHitstun` (CheckHitstunActive): hitstun, a hit's pause with its launch pending, a pull or a buff stun.

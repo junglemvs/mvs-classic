@@ -1063,6 +1063,8 @@ pub fn reset_combat_state(w: &mut World, f: FighterId) {
         d.attack_decay.clear();
         d.current_decay_sequence = 0;
         d.landed_decay_sequences.clear();
+        d.projectile_decay_hits.clear();
+        d.combo_projectile_hits.clear();
     }
     // The respawn's RemoveHitstunFromKnockBack runs the hitstun end sequence, which clears the combo resistance map.
     hit::reset_combo_res(w, f);
@@ -1107,8 +1109,21 @@ pub fn reset_combat_state(w: &mut World, f: FighterId) {
 // Unverified: the two priorities are the class defaults (the template does not serialize them); an item with
 // CanUseItem and a character without a Neutral-capable entry are not met here.
 pub fn hold_montage(w: &World, f: FighterId, b: Btn, d: Dir) -> Option<Name> {
-    let it = w.fighter(f).items.held_item?;
+    let fighter = w.fighter(f);
+    let it = fighter.items.held_item?;
     if b != Btn::Item && b != Btn::Attack {
+        return None;
+    }
+    // Directional attacks still choose a bass finisher while the note is being prepared.
+    if b == Btn::Attack
+        && fighter.ch == crate::name!("marceline")
+        && w.actors.items.get(it).is_some_and(|item| item.class == crate::actors::ItemClass::MarcelineNote)
+        && fighter
+            .montages
+            .montage
+            .as_ref()
+            .is_some_and(|m| m.montage.name == crate::name!("Shaggy_RageBuilder_Montage"))
+    {
         return None;
     }
     // BranchManagerGetAttack @192: LocalIsInAir = BPI_GetIsInAir.
@@ -1732,6 +1747,7 @@ pub fn move_fx(w: &mut World, f: FighterId, kind: MoveFxKind) {
             surface_sfx(w, f, slide, y, true, Some(key), None);
             surface_sfx(w, f, attach, y, true, None, None);
         }
+        MoveFxKind::MarcelineWindRight | MoveFxKind::MarcelineWindLeft | MoveFxKind::MarcelineWindUp | MoveFxKind::MarcelineWindDown | MoveFxKind::MarcelineBardZone => {},
         MoveFxKind::WallOff => {
             let exit = sfx_of(w, &d.wall_exit);
             sound_stop(w, f, key, C::WALL_SLIDE_STOP_FADE);

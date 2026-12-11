@@ -12,7 +12,7 @@ use mvs_sim::fighter::anim::{AnimKey, MontageSlot};
 use mvs_sim::names::Name;
 use mvs_sim::{Event, World};
 
-use crate::actors::{ActorHost, ActorViews, FighterBones, StaticModel};
+use crate::actors::{ActorHost, ActorViews, FighterBones, MARCELINE_NOTE_MESH, StaticModel};
 use crate::anim::{Clips, HeadScaleStep, Rig};
 use crate::blend::BlendSpaces;
 use crate::chars::{
@@ -750,6 +750,15 @@ impl ViewPoser {
         let info = p.meshes[SANDWICH].clone();
         let mats = prop_materials(&info, drawn.map(|d| d.1).unwrap_or_default());
         p.actors.models.insert("Sandwich", StaticModel { info, mats });
+        let note = mvs_sim::actors::ItemClass::MarcelineNote.name();
+        if world.data.chars.values().any(|c| c.fighter.actors.as_ref().is_some_and(|a| a.contains_key(note))) {
+            let info = p.mesh(store, MARCELINE_NOTE_MESH)?;
+            let mats = prop_materials(
+                &info,
+                vec![Some("/Game/Panda_Main/Characters/BugsBunnyV2/blackMat.blackMat?ctx=locallm".into())],
+            );
+            p.actors.models.insert(MARCELINE_NOTE_MESH, StaticModel { info, mats });
+        }
         Ok(p)
     }
 
@@ -2412,56 +2421,29 @@ fn mirror_bones(info: &MeshInfo, mirror: &[DrawBone], bones: &mut [[f32; 12]], c
     }
 }
 
-/// `setPropMirror`, with `turns` and no copied props: per part, the draw bone of each mirrored bone
-/// it is skinned to. The mirror node's mirrored prop bones B draw at F_B x the view's bone partner(B) facing left (the
-/// prop meshes, VisMesh children of BodyMesh with CharacterMesh0 as master pose, take two scales and so show the
-/// node's mirrored bones unscaled), at B facing right. A section whose joints are all kept is drawn on the view's
-/// bones; one weighted to mirrored and kept bones is refused.
-// Unverified: not checked against the running game; a prop mesh on kept bones (the Trident: the body's picture
-// reflected in depth) is not handled.
-// Deviation: a section's mesh is bound to the draw bones when its own joints are mirrored and a kept-only
-// section stays on the view's bones; a MeshPose has one bone list, so a part with both kinds of section draws every
-// section on the draw bones (warned; the draw bones are only the mirrored joints, which a kept section does not use).
+/// A left-facing prop uses its mirrored joints and keeps the regular pose on the other joints.
 fn prop_mirror(
     parts: &[ViewMesh],
     part_bones: &[Vec<usize>],
     names: &[String],
     skel: &mvs_data::fighter::Skeleton,
-) -> Result<Vec<Vec<DrawBone>>> {
+) -> Vec<Vec<DrawBone>> {
     let axis_of = |n: &str| skel.flip.as_ref().and_then(|f| f.get(n)).map_or("Y", String::as_str);
     let mut out = Vec::with_capacity(parts.len());
     for (p, map) in parts.iter().zip(part_bones) {
-        let info = &p.info;
-        let own = |j: usize| names[map[j]].as_str();
         let mut draws = vec![None; map.len()];
-        let mut any = false;
-        let mut kept_only = false;
-        for (k, used) in info.used_joints.iter().enumerate() {
-            let mirrored = used.iter().filter(|&&j| axis_of(own(j)) != "None").count();
-            if mirrored == 0 {
-                kept_only |= !used.is_empty();
-                continue;
-            }
-            if mirrored != used.len() {
-                return Err(Error::Format {
-                    what: format!("prop mirror: {} section {k}", info.path),
-                    why: "weighted to mirrored and kept bones".into(),
-                });
-            }
-            any = true;
-            for &j in used {
-                let n = own(j);
-                let flip = crate::view::flip_scale(axis_of(n)).expect("a mirrored bone");
-                let partner = skel.mirror.get(n).and_then(|m| names.iter().position(|x| x == m)).unwrap_or(map[j]);
-                draws[j] = Some((partner, flip));
-            }
+        for &joint in p.info.used_joints.iter().flatten() {
+            let bone = names[map[joint]].as_str();
+            let Some(flip) = crate::view::flip_scale(axis_of(bone)) else { continue };
+            let partner = skel.mirror.get(bone).and_then(|m| names.iter().position(|name| name == m));
+            draws[joint] = Some((partner.unwrap_or(map[joint]), flip));
         }
-        if any && kept_only {
-            eprintln!("warning: prop mirror: {} has sections on kept bones and on mirrored ones", info.path);
+        if draws.iter().all(Option::is_none) {
+            draws.clear();
         }
-        out.push(if any { draws } else { Vec::new() });
+        out.push(draws);
     }
-    Ok(out)
+    out
 }
 
 /// What [`build_rec`] makes a view of: the fighter (FighterId, pawn id), its character's data, skin and colour, the
@@ -2528,7 +2510,7 @@ pub(crate) fn build_rec(m: RecMake<'_>, clips: &mut Clips, blend: &BlendSpaces, 
     });
     view.head_step = HeadScaleStep::new(&view.rig.names, render.head_scale);
     let part_mirror = if render.turns && !render.copied_props {
-        prop_mirror(&parts, &part_bones, &view.rig.names, &cd.fighter.skeleton)?
+        prop_mirror(&parts, &part_bones, &view.rig.names, &cd.fighter.skeleton)
     } else {
         vec![Vec::new(); parts.len()]
     };

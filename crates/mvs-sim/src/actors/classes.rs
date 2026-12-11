@@ -457,11 +457,12 @@ pub enum ItemClass {
     FinnDashThrownTarget,
     // chars/stripe
     C023BDroppedBomb,
+    MarcelineNote,
 }
 
 impl ItemClass {
     /// Every class, in the order of the variants.
-    pub const ALL: [ItemClass; 28] = [
+    pub const ALL: [ItemClass; 29] = [
         ItemClass::IceBlockItem,
         ItemClass::ItemSandwich,
         ItemClass::ItemDynamite,
@@ -490,6 +491,7 @@ impl ItemClass {
         ItemClass::C015Anvil,
         ItemClass::FinnDashThrownTarget,
         ItemClass::C023BDroppedBomb,
+        ItemClass::MarcelineNote,
     ];
 
     /// The Blueprint class name.
@@ -523,6 +525,7 @@ impl ItemClass {
             ItemClass::C015Anvil => "C015Anvil_C",
             ItemClass::FinnDashThrownTarget => "FinnDashThrownTarget_C",
             ItemClass::C023BDroppedBomb => "C023B_DroppedBomb_C",
+            ItemClass::MarcelineNote => "Item_MarcelineNote_C",
         }
     }
 }

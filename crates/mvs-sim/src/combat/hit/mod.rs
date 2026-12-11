@@ -437,8 +437,17 @@ pub fn register_level_hit(w: &mut World, f: FighterId, dealer: ActorRef, h: &Dec
 /// (GetAttackDecayFromHitbox finds no fighter or spawned actor); the attacker's note, SetMostRecentAttacker and the
 /// trace are taken as for any hit. `att`: LocalDmgDlrOwner (PreviousAttacker, SetMostRecentAttacker); `src`:
 /// GetAttackDecayFromHitbox's fighter (@591-791: a spawned actor's GetOwner), whose decay lists the hit fills (default
-/// `att`)
-pub fn register_hit_from(w: &mut World, f: FighterId, att: FighterId, h: &DecayHit, from_hitbox: bool, src: FighterId) {
+/// `att`). A custom projectile waiting for its hit threshold still records attack history and DI, with
+/// `counts_for_combo_resistance` false.
+pub fn register_hit_from(
+    w: &mut World,
+    f: FighterId,
+    att: FighterId,
+    h: &DecayHit,
+    from_hitbox: bool,
+    src: FighterId,
+    counts_for_combo_resistance: bool,
+) {
     note_attacker(w, f, ActorRef::Fighter(att), h);
     // DamageAndLaunch @5302..5569 (after the damage and the hitpause, on the light path too): SetMostRecentAttacker
     // only when LocalHitInformation.BaseKnockBack x ChargeKnockBackMultiplier > 0 (the hit's after CalculateArmor),
@@ -464,7 +473,7 @@ pub fn register_hit_from(w: &mut World, f: FighterId, att: FighterId, h: &DecayH
     // KnockBackOut into it (@7758 -> 479): a hit whose knockback an armor pack takes whole counts no name. `gate`
     // has that sign (the charge multiplier is positive).
     let x = w.fighter_mut(f);
-    if gate > 0.0 {
+    if gate > 0.0 && counts_for_combo_resistance {
         let n = x.decay.combo_res_map.get(&h.combo_name).copied().unwrap_or(0.0) + 1.0;
         x.decay.combo_res_map.insert(h.combo_name, n);
         if n >= COMBO_RES_MOVE_COUNT {

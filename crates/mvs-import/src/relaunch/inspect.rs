@@ -392,6 +392,10 @@ fn run_probe_assets(
     for (cls, cap) in [
         ("CharacterData", 1),
         ("SkinData", 2),
+        ("TauntData", 12),
+        ("MvsPerkHsda", 12),
+        ("MvsAudioEventDataAsset", 12),
+        ("AkAudioBank", 12),
         ("PfgBranchGroup", 1),
         ("PfgColliderSet", 1),
         ("PfgFixedAnimDataAsset", 2),

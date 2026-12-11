@@ -520,8 +520,11 @@ pub fn skin_of(d: &FighterData, draws: &FighterDraws, pick: Option<&str>) -> Res
             None => (false, false, None),
         };
         let sim = has && sim_tags.contains(&tag);
+        let skin_primary = !has && subs.iter().any(|part| {
+            part.key.eq_ignore_ascii_case(&p.key) && part.tags.iter().any(|tag| tag == "PrimaryMesh")
+        });
         part_tags.push(sim.then(|| tag.clone()));
-        part_init.push(has && (sim || primary));
+        part_init.push(sim || primary || skin_primary);
         part_armor.push(armor);
     }
     let def_intro =
@@ -564,7 +567,19 @@ impl std::fmt::Debug for FighterDraws {
 impl FighterDraws {
     /// The fighter kind's entry of the character `key` (`/<dir>/<key>.<key>`).
     pub fn load(store: &mvs_store::Store, key: &str) -> Result<FighterDraws> {
-        FighterDraws::read(&*store.kind("fighter")?, store.kind("material")?, key)
+        let mut draws = FighterDraws::read(&*store.kind("fighter")?, store.kind("material")?, key)?;
+        for variant in store.skin_mods().filter_map(|skin| skin.fighters.get(key)).flatten() {
+            if draws.looks.contains_key(&variant.name) {
+                continue;
+            }
+            let Ok(meshes) = serde_json::from_value::<LookMeshes>(variant.meshes.clone()) else { continue };
+            if !draws.skin_slots.is_object() {
+                draws.skin_slots = serde_json::json!({});
+            }
+            draws.skin_slots[&variant.name] = variant.slots.clone();
+            draws.looks.insert(variant.name.clone(), meshes);
+        }
+        Ok(draws)
     }
 
     /// [`FighterDraws::load`] once per store: the store's one copy, shared by every match and preview of the fighter.

@@ -35,8 +35,20 @@ pub const CHAR_MOD_FORMAT: u32 = 1;
 /// Hard per-entry unpack safety cap (512 MiB).
 const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 /// Allowed store kinds inside a `.mvschar` bundle.
-const ALLOWED_KINDS: &[&str] =
-    &["texture", "skeleton", "mesh", "material", "animation", "gamedata", "fighter", "menuscene", "ui"];
+const ALLOWED_KINDS: &[&str] = &[
+    "texture",
+    "skeleton",
+    "mesh",
+    "material",
+    "animation",
+    "gamedata",
+    "fighter",
+    "menuscene",
+    "ui",
+    "sound",
+    "soundbank",
+    "particles",
+];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -427,6 +439,16 @@ pub fn install_char_mod_file(bundle_path: &Path, store_dir: &Path) -> Result<Str
 
     if !out_kinds.contains_key(mvs_data::KIND) {
         return Err(format!("{}: bundle contained no gamedata pack", bundle_path.display()));
+    }
+
+    // Skins the bundle carries for its character go to the mods folder beside the store, as single-file skin mods.
+    for skin in entries.iter().filter(|e| {
+        e.name.strip_prefix("skins/").is_some_and(|n| n.ends_with(".mvsskins") && !n.contains(['/', '\\', ':']))
+    }) {
+        let mods = store_dir.parent().unwrap_or(store_dir).join("mods");
+        std::fs::create_dir_all(&mods).map_err(|e| format!("{}: {e}", mods.display()))?;
+        let to = mods.join(&skin.name["skins/".len()..]);
+        std::fs::write(&to, extract_bytes(skin)?).map_err(|e| format!("write {}: {e}", to.display()))?;
     }
 
     // Install bundled tune.json into <store>/chars/<key>.tune.json (never overwrites user's <data>/mods/<key>.tune.json).

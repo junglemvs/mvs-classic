@@ -1047,6 +1047,24 @@ fn dealer_p<'a>(w: &'a World, pr: &Dealer, lit: Option<&'a PerkDealer>) -> Optio
     }
 }
 
+/// A projectile that opts in counts once per landed enemy hit, even if it shares an attack ID with other shots.
+fn projectile_decay_ready(w: &mut World, pr: &Dealer, owner: FighterId, victim: FighterId, landed: bool) -> bool {
+    if !matches!(pr.a, Some(ActorRef::Projectile(_))) {
+        return true;
+    }
+    let Some(threshold) = pr
+        .p(w)
+        .and_then(|p| p.get("AttackDecayAfterHits"))
+        .and_then(Value::as_f64)
+        .and_then(|n| u32::try_from(crate::math::dbl::to_int32(n)).ok())
+        .filter(|&n| n > 0)
+    else {
+        return true;
+    };
+    let landed = landed && !pr.has_hit_a_fighter && w.fighter(owner).team.team != w.fighter(victim).team.team;
+    w.fighter_mut(owner).decay.projectile_decay_hits.ready(pr.cls, threshold, landed)
+}
+
 /// `projectileShielded`: DamageAndLaunch @6113-6966: HasProjectileArmor against a
 /// projectile dealer whose attack type is not 4.
 fn projectile_shielded(w: &World, pr: &Dealer, lit: Option<&PerkDealer>, vic: FighterId, elementals: &[Name]) -> bool {
@@ -1278,7 +1296,8 @@ fn spawned_hit(
     };
     // A buff actor's handler (DealerActor.buffActor) has no attack decay.
     let from_hitbox = !matches!(pr.a, Some(ActorRef::Buff(_))) && !lit.is_some_and(|l| l.buff_actor);
-    fh::register_hit_from(w, vic, inst, &dh, from_hitbox, att);
+    let decay_ready = projectile_decay_ready(w, pr, att, vic, !shielded && !failed && ar.damage > 0.0);
+    fh::register_hit_from(w, vic, inst, &dh, from_hitbox, att, decay_ready);
     // The taken conditions' Attacker is the actor; HitCollision its own collision, none for a buff actor's handler
     // and none for a dealer no list holds (a plain packet).
     // Unverified: every class instance is taken as hitting through its own collision.
@@ -1319,7 +1338,7 @@ fn spawned_hit(
         total_charged_time: 0.0,
         weight: weight(w, w.fighter(vic)),
     };
-    let pre = combo_decay_pre(w, Some(att), vic, &dh, bdmg, from_hitbox);
+    let pre = combo_decay_pre(w, Some(att), vic, &dh, bdmg, from_hitbox, decay_ready);
     // Comp_Armor CalculateTempHealthDamage: the victim's temp health packs take their share first.
     let taken = crate::combat::defense::absorb_temp_health(w, vic, pre.dmg);
     let post = taken + w.fighter(vic).stats.damage; // CurrentDamage after ApplyDamage, a float32
@@ -1335,6 +1354,26 @@ fn spawned_hit(
         k.hitstun = fh::knockback_to_hitstun(k.dist, hp.hit_stun_mult);
         let t = fh::kb_stun_times(k.dist, hp.hit_stun_mult);
         set_kb_stun(&mut k, t);
+    }
+    // Custom projectile rule: only a repeated hit by the same owner and class in one combo has a cap.
+    if let Some(cap) = pr
+        .p(w)
+        .and_then(|p| p.get("RepeatComboHitstunCap"))
+        .and_then(Value::as_f64)
+        .filter(|&seconds| seconds.is_finite() && seconds > 0.0 && seconds <= 1.0)
+        && matches!(pr.a, Some(ActorRef::Projectile(_)))
+        && !shielded
+        && !failed
+        && !pr.has_hit_a_fighter
+        && taken > 0.0
+        && ar.kb > 0.0
+        && w.fighter(att).team.team != w.fighter(vic).team.team
+        && w.fighter_mut(vic).decay.combo_projectile_hits.record_repeat(att, pr.cls)
+    {
+        let cap = crate::math::narrow(cap);
+        k.hitstun = min(k.hitstun, cap);
+        k.kb_stun_sec = min(k.kb_stun_sec, cap);
+        k.kb_stun_frames = fh::timer_count(k.kb_stun_sec);
     }
     let fr = combo_decay_frames(&pre, k.hitstun);
     // The hit's direction: the vacuum, else the taken pass's.
@@ -1428,6 +1467,7 @@ fn spawned_hit(
             key: None,
         });
     }
+    crate::combat::perks::lifesteal(w, att, taken);
     // ShaggySandwichProjectile HitPlayer: HitEnemyPlayer, then PF_Post_VO_Event(Instigator, ability_sandwich_hit,
     // the hit player as context actor, 0.2).
     if w.names.str(pr.cls).contains("SandwichProjectile") {
@@ -1569,7 +1609,7 @@ pub fn apply_level_hit(
         total_charged_time: 0.0,
         weight: weight(w, w.fighter(vic)),
     };
-    let pre = combo_decay_pre(w, None, vic, &dh, bdmg, false);
+    let pre = combo_decay_pre(w, None, vic, &dh, bdmg, false, true);
     let taken = crate::combat::defense::absorb_temp_health(w, vic, pre.dmg);
     let post = taken + w.fighter(vic).stats.damage;
     let (k, _) = knock_pair(&hp, post, t.hit_pause);
@@ -1827,7 +1867,7 @@ fn actor_vacuum(w: &mut World, pr: &Dealer, vic: FighterId, v: &VacuumInfo) -> V
 /// `comboDecayPre`: GetHitStunDecay (DamageAndLaunch @2059, before ApplyDamage): the
 /// applied damage x DamageDecayMod when the mod is below 1; then Damage = FClamp(Damage, 0, 10000) before ApplyDamage
 /// @2591. `from_hitbox` false: a buff actor's handler (no attack decay, no HitDecayUIMulticast); `att` None: a level
-/// actor's own hit.
+/// actor's own hit. `decay_ready` false: an opted-in projectile has not yet reached its hit threshold.
 pub fn combo_decay_pre(
     w: &mut World,
     att: Option<FighterId>,
@@ -1835,9 +1875,15 @@ pub fn combo_decay_pre(
     h: &DecayHit,
     damage: Real,
     from_hitbox: bool,
+    decay_ready: bool,
 ) -> ComboDecayPreOut {
     let penalty = w.flow.same_attack_penalty;
-    let m = fh::hit_stun_decay(w, vic, att, h, from_hitbox && penalty);
+    let m = if decay_ready {
+        fh::hit_stun_decay(w, vic, att, h, from_hitbox && penalty)
+    } else {
+        w.fighter_mut(vic).attackers.last_decay_stacks = 0.0;
+        1.0
+    };
     // DestroyDodgePopTextMulticast @3208, behind ApplyDamage @2591: sent from here, the one place both
     // DamageAndLaunch ports pass.
     let vid = w.fighter(vic).id;
@@ -2707,7 +2753,7 @@ pub fn apply_hit_behind_entry(
         knock_back_scaling: Some(p.knock_back_scaling.unwrap_or(0.0)),
         hit_stun_mult: Some(ar.hs),
     };
-    fh::register_hit_from(w, vic, att, &dh, true, att);
+    fh::register_hit_from(w, vic, att, &dh, true, att, true);
     // pfgDoDamage's direction (@10359-12649), in the hit ahead of DamageAndLaunch.
     let lvd = lv.as_ref().map(|l| (l.dx, l.dy));
     let d0 = fighter_hit_dir(w, att, vic, &p, p.knock_back_direction, at, hit_box, lvd, open);
@@ -2729,7 +2775,7 @@ pub fn apply_hit_behind_entry(
         total_charged_time: charged_time,
         weight: weight(w, w.fighter(vic)),
     };
-    let pre = combo_decay_pre(w, Some(att), vic, &dh, bdmg, true);
+    let pre = combo_decay_pre(w, Some(att), vic, &dh, bdmg, true, true);
     // Comp_Armor CalculateTempHealthDamage: the victim's temp health packs take their share first.
     let taken = crate::combat::defense::absorb_temp_health(w, vic, pre.dmg);
     let post = taken + w.fighter(vic).stats.damage; // CurrentDamage after ApplyDamage, a float32
@@ -2828,6 +2874,10 @@ pub fn apply_hit_behind_entry(
     }
     // The dealer's handler's HitEnemyPlayer(HitActor, owner) @22770: the attacker's Comp_Actor_VO, then the
     // attacker's buffs that answer it.
+    crate::combat::perks::lifesteal(w, att, taken);
+    if hit_box && !light && taken > 0.0 {
+        crate::combat::perks::side_special_grab(w, att, vic, attack_name);
+    }
     crate::fighter::match_side::set_attack_vo_tags(w, att, vic);
     // Not ported: BlockHitEnemyDispatch of the victim's DamageManager (pfgDoDamage @21741): no class writes it.
     buff::buff_signal(w, att, BuffSignal::HitEnemy, BuffSignalArg { victim: Some(vic), ..Default::default() });

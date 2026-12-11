@@ -20,6 +20,7 @@
 pub mod cache;
 pub mod chars_layer;
 pub mod layer;
+pub mod skin_mod;
 pub mod manage;
 pub mod writer;
 
@@ -27,7 +28,6 @@ pub use cache::{Cache, CacheStats};
 pub use manage::write_manifest;
 
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -113,6 +113,7 @@ struct Inner {
     manifest: Manifest,
     /// The opt-in custom character layer laid over the base (below visual mods): its folder and manifest.
     chars: Option<(PathBuf, chars_layer::CharsManifest)>,
+    skins: Vec<(PathBuf, skin_mod::SkinMod)>,
     /// The mod layer laid over the base: its folder and manifest.
     layer: Option<(PathBuf, layer::LayerManifest)>,
     /// The packs opened, by kind (a cache: two threads asking for one kind read its index once, another kind's
@@ -146,11 +147,13 @@ impl Store {
         }
         let chars = chars_layer::open_chars(&dir, &manifest);
         let layer = layer::open_layer(&dir, &manifest);
+        let skins = skin_mod::open(&dir, &manifest);
         Ok(Store {
             inner: Arc::new(Inner {
                 dir,
                 manifest,
                 chars,
+                skins,
                 layer,
                 packs: Cache::new(),
                 cache: Cache::new(),
@@ -178,6 +181,10 @@ impl Store {
     }
 
     /// The mod layer laid over this store, if any: its manifest (the mods it was built from, its kinds).
+    pub fn skin_mods(&self) -> impl Iterator<Item = &skin_mod::SkinMod> {
+        self.inner.skins.iter().map(|(_, skin)| skin)
+    }
+
     pub fn mods_layer(&self) -> Option<&layer::LayerManifest> {
         self.inner.layer.as_ref().map(|(_, m)| m)
     }
@@ -188,7 +195,7 @@ impl Store {
     /// is itself.
     #[must_use]
     pub fn base(&self) -> Store {
-        if self.inner.layer.is_none() && self.inner.chars.is_none() {
+        if self.inner.layer.is_none() && self.inner.chars.is_none() && self.inner.skins.is_empty() {
             return self.clone();
         }
         Store {
@@ -196,6 +203,7 @@ impl Store {
                 dir: self.inner.dir.clone(),
                 manifest: self.inner.manifest.clone(),
                 chars: None,
+                skins: Vec::new(),
                 layer: None,
                 packs: Cache::new(),
                 cache: Cache::new(),
@@ -226,6 +234,13 @@ impl Store {
                     Err(e) => {
                         eprintln!("store: the custom character layer's {kind} does not read ({e}): skipped");
                     }
+                }
+            }
+            for (folder, skin) in &self.inner.skins {
+                let Some(extra) = skin.open_pack(folder, kind) else { continue };
+                match extra {
+                    Ok(extra) => pack = extra.over(pack),
+                    Err(error) => eprintln!("skin mod {}: {error}", skin.label),
                 }
             }
             let over = self
@@ -291,21 +306,30 @@ pub struct Pack {
 
 impl Pack {
     pub fn open(kind: &str, path: impl Into<PathBuf>) -> Result<Pack> {
+        Pack::open_part(kind, path, 0, None)
+    }
+
+    /// The pack lying `length` bytes from `start` inside the file at `path` (all of it from `start` for `None`).
+    pub fn open_part(kind: &str, path: impl Into<PathBuf>, start: u64, length: Option<u64>) -> Result<Pack> {
         let path = path.into();
         let io = |e| StoreError::Io(path.clone(), e);
         let bad = |why: String| StoreError::Format(path.clone(), why);
-        let mut file = File::open(&path).map_err(io)?;
-        let len = file.metadata().map_err(io)?.len();
+        let file = File::open(&path).map_err(io)?;
+        let whole = file.metadata().map_err(io)?.len();
+        let len = length.unwrap_or_else(|| whole.saturating_sub(start));
+        if start.checked_add(len).is_none_or(|end| end > whole) {
+            return Err(bad(format!("{len} bytes at {start} lie outside the file's {whole}")));
+        }
         if len < HEAD.len() as u64 + FOOTER {
             return Err(bad(format!("{len} bytes, too short for a pack")));
         }
         let mut head = [0u8; 8];
-        file.read_exact(&mut head).map_err(io)?;
+        read_at(&file, &mut head, start).map_err(io)?;
         if &head != HEAD {
             return Err(bad("not a pack (no MVSPACK2)".into()));
         }
         let mut foot = [0u8; FOOTER as usize];
-        read_at(&file, &mut foot, len - FOOTER).map_err(io)?;
+        read_at(&file, &mut foot, start + len - FOOTER).map_err(io)?;
         if &foot[16..24] != FOOT {
             return Err(bad("no MVSPIDX2 footer".into()));
         }
@@ -315,7 +339,7 @@ impl Pack {
             return Err(bad(format!("index at {index_offset} of {index_len} bytes in a {len}-byte pack")));
         }
         let mut raw = vec![0u8; index_len as usize];
-        read_at(&file, &mut raw, index_offset as u64).map_err(io)?;
+        read_at(&file, &mut raw, start + index_offset as u64).map_err(io)?;
         let mut r = Cursor { b: &raw, at: 0 };
         let short = || bad("index cut short".into());
         let count = r.u32().ok_or_else(short)? as usize;
@@ -344,7 +368,7 @@ impl Pack {
             if content_type as usize >= types.len() {
                 return Err(bad(format!("{p}: content type {content_type} of {}", types.len())));
             }
-            index.insert(p, EntryRecord { offset: offset as u64, length, size, content_type, codec });
+            index.insert(p, EntryRecord { offset: start + offset as u64, length, size, content_type, codec });
         }
         if r.at != raw.len() {
             return Err(bad(format!("{} bytes after the index's last entry", raw.len() - r.at)));

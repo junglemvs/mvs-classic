@@ -18,10 +18,12 @@
 
 use mvs_sim::World;
 use mvs_sim::fighter::FighterId;
+use mvs_sim::world::flow::LabDi;
 use mvs_ui::bindings::{Bindings, LAB_TOOLS_ACTION, PAD_BUTTONS};
 use mvs_ui::bundle::Bundle;
 use mvs_ui::element::ElementList;
 use mvs_ui::menu::controller::MenuRun;
+use mvs_ui::menu::custom_text::{LAB_ENEMY_DI, LAB_ENEMY_DI_OPTIONS};
 use mvs_ui::menu::input::{MenuPad, mouse_button_key};
 use mvs_ui::menu::screens::lab_tools::{
     FighterInfo, LabToolsPanel, ToolCmd, ToolLabel, ToolPage, ToolRow, ToolsState, find_node,
@@ -59,6 +61,7 @@ const T_AIR: u32 = 32;
 const T_HOLD: u32 = 33;
 const S_SPEED: u32 = 40;
 const S_DAMAGE: u32 = 41;
+const S_ENEMY_DI: u32 = 42;
 const B_RESET: u32 = 50;
 const B_SPAWN: u32 = 51;
 const B_TURN: u32 = 52;
@@ -153,6 +156,16 @@ fn damage_text(v: f64) -> String {
     format!("{v}%")
 }
 
+fn enemy_di_at(v: f64) -> usize {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let i = v.max(0.0) as usize;
+    i.min(LabDi::ALL.len() - 1)
+}
+
+fn enemy_di_text(v: f64) -> String {
+    LAB_ENEMY_DI_OPTIONS[enemy_di_at(v)].to_owned()
+}
+
 /// The panel's pages.
 fn pages(b: &Bundle) -> Vec<ToolPage> {
     let heading = |t: &str| ToolRow::Heading(ToolLabel::Typed(t.to_owned()));
@@ -174,6 +187,14 @@ fn pages(b: &Bundle) -> Vec<ToolPage> {
                 toggle(T_JUGGLE, lab_text(b, "toggleJuggleCombo")),
                 toggle(T_COOLDOWNS, lab_text(b, "toggleNoCooldowns")),
                 toggle(T_SAME_ATTACK, lab_text(b, "toggleSameAttack")),
+                ToolRow::Stepper {
+                    id: S_ENEMY_DI,
+                    label: LAB_ENEMY_DI.into(),
+                    min: 0.0,
+                    max: (LabDi::ALL.len() - 1) as f64,
+                    step: 1.0,
+                    text: enemy_di_text,
+                },
                 heading("Time"),
                 ToolRow::Stepper {
                     id: S_SPEED,
@@ -408,6 +429,7 @@ impl LabTools {
         t.insert(T_AIR, (p.air_moves, true));
         t.insert(T_HOLD, (p.hold.is_some(), true));
         s.values.insert(S_SPEED, self.speed_at as f64);
+        s.values.insert(S_ENEMY_DI, f64::from(session.config.enemy_di as u8));
         let damage = w.players.get(self.sel).map_or(0.0, |&f| w.fighter(f).stats.damage);
         s.values.insert(S_DAMAGE, f64::from((damage + 0.5).floor()));
         s.fighters = w
@@ -485,6 +507,11 @@ impl LabTools {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let i = v.max(0.0) as usize;
                 self.speed_at = i.min(SPEEDS.len() - 1);
+            }
+            ToolCmd::Value(S_ENEMY_DI, v) => {
+                let mut config = session.config.clone();
+                config.enemy_di = LabDi::ALL[enemy_di_at(v)];
+                session.request_config_update(config);
             }
             ToolCmd::Value(S_DAMAGE, v) => {
                 let Some(f) = f else { return false };

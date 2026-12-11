@@ -216,7 +216,7 @@ fn row_strip_color(cx: &Cx<'_>, row: &ModRow, use_mods: bool) -> Rgba {
         BAD_COLOR
     } else if !row.gameplay.is_empty() || !row.clashes.is_empty() {
         WARN_COLOR
-    } else if row.on && use_mods {
+    } else if row.character || (row.on && use_mods) {
         palette_entry(cx, ACCENT)
     } else {
         DIM_STRIP
@@ -843,7 +843,7 @@ impl ModsBrowser {
     fn refresh_panel(&mut self, cx: &mut Cx<'_>, view: &ModsView) {
         let accent = palette_entry(cx, ACCENT);
         let sel = self.selected.and_then(|i| self.rows.get(i).map(|r| (i, &r.data)));
-        let count = self.rows.len();
+        let count = self.rows.iter().filter(|r| !r.data.character).count();
         let applying = matches!(view.applied, Applied::Applying);
         let wrap = PANEL_W - 2.0 * PANEL_PAD - 24.0;
 
@@ -852,14 +852,18 @@ impl ModsBrowser {
                 if r.on { custom_text::MODS_DISABLE } else { custom_text::MODS_ENABLE }
             });
             cx.visit::<ButtonSecondary, _>(b, |b, cx| b.set_label(cx, lbl));
-            interactor::set_interactable(cx, Self::button_interactor(cx, b), sel.is_some() && !applying);
+            interactor::set_interactable(
+                cx,
+                Self::button_interactor(cx, b),
+                sel.is_some_and(|(_, r)| !r.character) && !applying,
+            );
         }
         if let Some(b) = self.up_button {
-            let can = sel.is_some_and(|(i, _)| i > 0) && !applying;
+            let can = sel.is_some_and(|(i, r)| !r.character && i > 0) && !applying;
             interactor::set_interactable(cx, Self::button_interactor(cx, b), can);
         }
         if let Some(b) = self.down_button {
-            let can = sel.is_some_and(|(i, _)| i + 1 < count) && !applying;
+            let can = sel.is_some_and(|(i, r)| !r.character && i + 1 < count) && !applying;
             interactor::set_interactable(cx, Self::button_interactor(cx, b), can);
         }
 
@@ -1083,7 +1087,11 @@ impl ModsBrowser {
         if matches!(cx.view.session.mods.view.applied, Applied::Applying) {
             return;
         }
-        let Some(file) = self.selected.and_then(|i| self.rows.get(i)).map(|r| r.data.file.clone()) else { return };
+        let Some(file) =
+            self.selected.and_then(|i| self.rows.get(i)).filter(|r| !r.data.character).map(|r| r.data.file.clone())
+        else {
+            return;
+        };
         cx.post("ui_menu_confirm");
         cx.view.session.mods.cmds.push(ModCmd::Toggle { file });
     }
@@ -1095,7 +1103,7 @@ impl ModsBrowser {
         let Some(i) = self.selected else { return };
         let Some(r) = self.rows.get(i) else { return };
         let next = i.saturating_add_signed(delta);
-        if next >= self.rows.len() || next == i {
+        if r.data.character || next == i || self.rows.get(next).is_none_or(|row| row.data.character) {
             return;
         }
         cx.post("ui_menu_confirm");

@@ -243,6 +243,14 @@ fn shock_activate(w: &mut World, id: ActorId) {
 fn shock_step(w: &mut World, id: ActorId) {
     let Some(a) = w.actors.actors.get(id) else { return };
     let f = a.owner;
+    // Falling Facade: fast falling sets the stun off at once, and the sphere rides down with her.
+    let diving = {
+        let fi = w.fighter(f);
+        fi.fast_fall.fast_falling && !fi.body.on_floor
+    } && crate::combat::buffs::has_buff(w, f, name!("Buff_Arya_FallingFacade_C"));
+    if diving && shock_of(w, id).is_some_and(|s| !s.activated) {
+        shock_activate(w, id);
+    }
     let doe = flag(actor_p(w, ActorRef::Actor(id)), "DestroyOnExitedArena?");
     let (ox, oy) = (w.fighter(f).body.x, actor_y(w, f));
     let Some(s) = shock_mut(w, id) else { return };

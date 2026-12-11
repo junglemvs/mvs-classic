@@ -14,6 +14,7 @@ use crate::math;
 use crate::names::Name;
 use crate::registry::signals::BuffSignal;
 use crate::setup::{self as S, MatchSetup, TeamStyle};
+use crate::state::{StateHash, StateHasher};
 use crate::world::{World, blast, mutators, pawns, spawning};
 use mvs_data::stage::ItemsData;
 use mvs_data::{ArcadeBuffs, MutatorsData};
@@ -78,6 +79,31 @@ pub struct VoShared {
     pub speakers: i32,
 }
 
+/// Stick direction used at launch for opposing Lab bots.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LabDi {
+    #[default]
+    BotInput,
+    Neutral,
+    Toward,
+    Away,
+    Up,
+    Down,
+}
+
+impl LabDi {
+    pub const ALL: [Self; 6] = [Self::BotInput, Self::Neutral, Self::Toward, Self::Away, Self::Up, Self::Down];
+}
+
+impl StateHash for LabDi {
+    fn hash_state(&self, h: &mut StateHasher) {
+        // The default adds no state to regular matches or older Lab runs.
+        if *self != Self::BotInput {
+            h.write_u32(*self as u32);
+        }
+    }
+}
+
 /// The PandaGameMode / PandaGameState match state.
 #[derive(State, Debug, Default)]
 pub struct MatchState {
@@ -86,6 +112,7 @@ pub struct MatchState {
     pub intro_ticks: i32,
     /// Lab "Same Attack Penalty" (TrainingConfiguration.bSameAttackPenalty, default true; matches always on).
     pub same_attack_penalty: bool,
+    pub lab_enemy_di: LabDi,
     /// TeamKnockouts by team: the score, or under the stock rule the team's lives left.
     pub team_knockouts: Vec<Real>,
     /// PandaGameState Team Damage (FreeForAll only: `update_ffa_team_damage`), float32 sums.

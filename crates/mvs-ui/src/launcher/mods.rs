@@ -29,6 +29,8 @@ pub struct ModRow {
     pub file: String,
     pub name: String,
     pub on: bool,
+    /// Installed through the custom character layer.
+    pub character: bool,
     /// Its size, worded.
     pub size: String,
     /// The layer was built from this file as it is now: `changes` and `files` are the report's.

@@ -2,6 +2,8 @@
 //! on TrainingModePlayerState, sent with RequestConfigUpdate and echoed back by
 //! TrainingGameState.BroadcastAuthorityConfig. The match owns the session; the menu's widgets see only `LabSession`.
 
+use mvs_sim::world::flow::LabDi;
+
 /// Struct_TrainingPlayerConfig. An empty account id is an empty slot; a `None` character is a Random pick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LabPlayerConfig {
@@ -32,6 +34,8 @@ pub struct LabConfig {
     pub selected_map: String,
     pub instant_cooldowns: bool,
     pub same_attack_penalty: bool,
+    /// Lab Tools' direction at launch for opposing bots.
+    pub enemy_di: LabDi,
     /// (the port's own) The match's mutators (the Lab's Experimental Settings): a change restarts the match at the
     /// unpause.
     pub mutators: mvs_protocol::lobby_rules::MutatorSet,

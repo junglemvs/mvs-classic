@@ -345,11 +345,11 @@ impl LabControl {
     }
 }
 
-/// TrainGameMode Handle Training Config Updated: the World's same-attack penalty and
-/// every player's instant cooldowns follow the config (read at the next hit and the next ability check; a running
-/// cooldown runs on).
+/// TrainGameMode Handle Training Config Updated: the World's same-attack penalty and every player's instant
+/// cooldowns follow the config. The Lab's own DI override is read at the next launch.
 pub fn config_to_world(w: &mut World, c: &LabConfig) {
     w.flow.same_attack_penalty = c.same_attack_penalty;
+    w.flow.lab_enemy_di = c.enemy_di;
     for f in w.players.clone() {
         w.fighter_mut(f).abilities.instant_cooldowns = c.instant_cooldowns;
     }
@@ -593,6 +593,52 @@ mod tests {
         config_to_world(&mut h.w, &st.config);
         assert!(h.w.flow.same_attack_penalty);
         assert!(!trigger_ability_check(&mut h.w, me, slot));
+    }
+
+    #[test]
+    fn enemy_di_overrides_only_opposing_bots_at_launch() {
+        use mvs_sim::combat::hit::{Launch, apply_knockback, vertical_launch_mod};
+        use mvs_sim::fighter::FighterId;
+        use mvs_sim::setup::{MatchPlayer, MatchSetup, TeamStyle};
+        use mvs_sim::world::flow::LabDi;
+
+        fn launch(w: &mut World, f: FighterId) -> (mvs_sim::Real, mvs_sim::Real) {
+            w.fighter_mut(f).body.on_floor = false;
+            let mut l = Launch { vx: 400.0, vy: 450.0, kbi: 1.0, ..Launch::default() };
+            assert!(apply_knockback(w, f, &mut l, false));
+            (l.vx, l.vy)
+        }
+
+        let player =
+            |bot, team| MatchPlayer { character: Some("finn".into()), bot, team: Some(team), ..Default::default() };
+        let setup = MatchSetup {
+            team_style: TeamStyle::TwoVsTwo,
+            players: vec![player(false, 0), player(true, 1), player(true, 0)],
+            ..MatchSetup::default()
+        };
+        let Some(mut h) = mvs_sim_trace::harness::fresh(&setup, 1) else { return };
+        let (me, enemy, ally) = (h.w.players[0], h.w.players[1], h.w.players[2]);
+        for f in [me, enemy, ally] {
+            h.w.fighter_mut(f).controls.inp.x = -1.0;
+        }
+        let normal = [launch(&mut h.w, me), launch(&mut h.w, enemy), launch(&mut h.w, ally)];
+        let mut c = config();
+        c.enemy_di = LabDi::Neutral;
+        config_to_world(&mut h.w, &c);
+        assert_eq!(launch(&mut h.w, me), normal[0]);
+        assert_eq!(launch(&mut h.w, ally), normal[2]);
+        assert_eq!(launch(&mut h.w, enemy), (400.0, vertical_launch_mod(450.0)));
+        assert_ne!(normal[1], (400.0, vertical_launch_mod(450.0)));
+        assert_eq!(h.w.fighter(enemy).controls.inp.x, -1.0);
+
+        c.enemy_di = LabDi::Toward;
+        config_to_world(&mut h.w, &c);
+        h.w.fighter_mut(enemy).attackers.most_recent_attacker = Some(me);
+        h.w.fighter_mut(me).body.x = -100.0;
+        h.w.fighter_mut(enemy).body.x = 100.0;
+        assert_eq!(launch(&mut h.w, enemy), normal[1]);
+        h.w.fighter_mut(me).body.x = 200.0;
+        assert_ne!(launch(&mut h.w, enemy), normal[1]);
     }
 
     #[test]

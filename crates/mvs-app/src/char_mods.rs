@@ -18,10 +18,10 @@ const STAMPS: &str = "mvschar-installed.txt";
 /// The install log a player can read (the game has no console on Windows).
 const LOG: &str = "mvschar-install.log";
 
-/// A file the player can drop: a character bundle or a live tune.
+/// A file the player can drop: a character bundle, a live tune, a single-file skin mod or a perk pack.
 pub fn is_droppable(p: &Path) -> bool {
     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
-    p.is_file() && (name.ends_with(".mvschar") || name.ends_with(".tune.json"))
+    p.is_file() && [".mvschar", ".tune.json", ".mvsskins", ".mvsperks"].iter().any(|ext| name.ends_with(ext))
 }
 
 /// Takes the dropped files out of a program's arguments (a file dragged onto an exe arrives as its only argument):

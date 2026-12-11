@@ -867,13 +867,66 @@ fn entry_path(pack: &mvs_store::Pack, entry: &str) -> Result<String> {
         .ok_or_else(|| Error::Format { what: format!("ui {entry}"), why: "the ui kind has no such entry".into() })
 }
 
+fn material_object_path(reference: &str) -> &str {
+    reference.split_once('?').map_or(reference, |(path, _)| path)
+}
+
 impl Bundle {
     /// The ui kind's entry `entry` (`hud`, `menu`): the bundle and its textures' paths.
     pub fn load(store: &mvs_store::Store, entry: &str) -> Result<Bundle> {
         let pack = store.kind("ui")?;
         let path = entry_path(&pack, entry)?;
         let mut b = Bundle::parse(&pack.bytes(&path)?, &path)?;
-        if b.menu.is_some() {
+        if let Some(menu) = &mut b.menu {
+            for skin in store.skin_mods() {
+                for (name, material) in &skin.materials {
+                    b.materials.entry(name.clone()).or_insert_with(|| material_object_path(material).to_owned());
+                }
+                for (name, value) in &skin.textures {
+                    if let Ok(info) = serde_json::from_value::<TextureInfo>(value.clone()) {
+                        b.textures.entry(name.clone()).or_insert(info);
+                    }
+                }
+                for (key, pack) in &skin.taunts {
+                    for row in &pack.menu {
+                        let Ok(item) = serde_json::from_value::<CosmeticItem>(row.clone()) else { continue };
+                        let slug = item.slug.clone();
+                        if !menu.cosmetics.taunt.iter().any(|old| old.slug == slug) {
+                            menu.cosmetics.taunt.push(item);
+                        }
+                        for character in menu.cosmetics.characters.values_mut().filter(|c| &c.key == key) {
+                            if !character.taunts.contains(&slug) {
+                                character.taunts.push(slug.clone());
+                            }
+                        }
+                    }
+                }
+                for (key, variants) in &skin.fighters {
+                    let Some(fighter) = menu.fighters.get_mut(key) else { continue };
+                    for variant in variants {
+                        let Ok(skin) = serde_json::from_value::<SkinInfo>(variant.menu.clone()) else { continue };
+                        if !fighter.skins.iter().any(|old| old.name == variant.name || old.slug == skin.slug) {
+                            fighter.skins.push(skin);
+                        }
+                    }
+                }
+            }
+            if mvs_data::arya_perks_enabled(store)
+                && let Some(arya) = menu.fighters.get_mut("arya")
+                && let Some(signature) = arya.perks.as_mut().and_then(|perks| perks.lists.get_mut(3))
+            {
+                for (index, &(id, _, name, description)) in mvs_data::ARYA_EXTRA_PERKS.iter().enumerate() {
+                    let original = if index == 0 { "Perk_Arya_EnrageAllies" } else { "Perk_Arya_Trophy" };
+                    let perk = PerkInfo {
+                        slug: if index == 0 { "perk_arya_quickdraw" } else { "perk_arya_falling_facade" }.into(),
+                        name: name.into(),
+                        description: description.into(),
+                        ..menu.perks.get(original).cloned().unwrap_or_default()
+                    };
+                    menu.perks.insert(id.to_owned(), perk);
+                    signature.push(id.to_owned());
+                }
+            }
             b.stages = mvs_data::stage_levels(store)
                 .map_err(|e| Error::Format { what: "gamedata stages".into(), why: e.to_string() })?;
             b.big_stages = big_stages(store, &b.stages)?;
@@ -1021,10 +1074,7 @@ impl Bundle {
             materials: r
                 .materials
                 .into_iter()
-                .map(|(k, v)| {
-                    let p = v.split('?').next().unwrap_or("").to_string();
-                    (k, p)
-                })
+                .map(|(k, v)| (k, material_object_path(&v).to_owned()))
                 .collect(),
             textures: r.textures,
             portraits: r.portraits,

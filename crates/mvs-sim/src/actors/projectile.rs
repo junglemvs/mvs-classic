@@ -529,6 +529,7 @@ pub struct LifetimePause {
 pub enum ProjectileExt {
     #[default]
     Plain,
+    MarcelineTornado { owner: FighterId, flight: Real },
     // the fire wall
     FireWall(crate::actors::firewall::FireWall),
     // chars/morty

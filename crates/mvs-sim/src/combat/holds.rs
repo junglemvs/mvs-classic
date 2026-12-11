@@ -89,6 +89,8 @@ pub enum HoldOwn {
     None,
     /// Buff_JakEat_C's (`chars::jake::eat_buffs`).
     JakEat(crate::chars::jake::eat_buffs::JakEatOwn),
+    MarcelineAirGrab { release_at: i32 },
+    MarcelineBite,
 }
 
 /// The fighter's holds.
@@ -916,7 +918,7 @@ pub fn hold_end(w: &mut World, vic: FighterId, release: bool) {
     }
     clear_gravity_override(w, vic); // @9482, attached or not
     h.attached = false;
-    if release {
+    if release && !matches!(h.own, HoldOwn::MarcelineBite) {
         release_check(w, vic, h.by);
     }
     apply_stun_buffs(w, vic, None, true); // the entry is ended already (frames 0): not a stun pick
@@ -1120,6 +1122,18 @@ pub fn hold_begin(w: &mut World, vic: FighterId, cls: Name, by: Option<FighterId
 pub fn hold_tick(w: &mut World, vic: FighterId) -> bool {
     let Some(h) = &w.fighter(vic).holds.hold else { return false };
     let (cls, by) = (h.cls, h.by);
+    if let HoldOwn::MarcelineAirGrab { release_at } = h.own {
+        let active = w.names.get("Shaggy_Air_Charge_Montage").is_some_and(|montage| {
+            crate::fighter::anim::montages::montage_is_active(w, by, montage)
+        });
+        if !active || w.fighter(by).life.dead > 0.0 {
+            return true;
+        }
+        if h.attached && w.flow.tick >= release_at {
+            crate::combat::perks::throw_grabbed(w, by, vic, false);
+            return true;
+        }
+    }
     let kind = hold_kind(cls);
     if let Some(t) = kind.and_then(|k| k.tick)
         && t(w, vic)
@@ -1223,6 +1237,14 @@ fn hold_snap(w: &mut World, vic: FighterId) {
     let Some(h) = &w.fighter(vic).holds.hold else { return };
     let (cls, by, grip, socket, offset) = (h.cls, h.by, h.grip, h.socket, h.offset);
     let facing = w.fighter(by).body.facing_dir;
+    if matches!(h.own, HoldOwn::MarcelineBite) {
+        let radius = cap_radius(w, by) + cap_radius(w, vic);
+        let top = actor_y(w, by) + capsule_half(w, by);
+        let bottom_clearance = actor_y(w, by) - capsule_half(w, by) + capsule_half(w, vic);
+        let y = (top - 30.0).max(bottom_clearance + 4.0);
+        crate::fighter::moves::sweep_move(w, vic, w.fighter(by).body.x + radius * facing, y);
+        return;
+    }
     let mut sock = match grip.or(socket) {
         Some(n) => w.names.str(n).to_owned(),
         None => attach_socket(w, vic, cls),

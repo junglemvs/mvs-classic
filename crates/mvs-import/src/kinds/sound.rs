@@ -19,7 +19,7 @@ mod check;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mvs_data::sound::{MediumHeader, SOUND_KIND, SOUND_VERSION, encode_medium};
+use mvs_data::sound::{MediaRef, MediumHeader, SOUND_KIND, SOUND_VERSION, encode_medium};
 use mvs_pak::paths::split_object_path;
 use mvs_uasset::bulk::PAYLOAD_IN_SEPERATE_FILE;
 use mvs_uasset::natives::texture::{bulk_file_len, fit_bulk_size, read_bulk_range};
@@ -244,51 +244,85 @@ impl Kind for Sound {
         let lib = books(cx)?;
         let Ok(lib) = &lib.0 else { unreachable!("books() fails for an error") };
         let wem_bytes = read_wem(cx, path)?;
-        let w = parse_wem(&wem_bytes, path).map_err(KindError::Failed)?;
-        let v = wem_to_vorbis(&wem_bytes, lib, path).map_err(KindError::Failed)?;
-        let vorbis = w.vorbis;
         if let Some(hash) = setup {
-            if u32::from_str_radix(hash, 16).ok() != Some(vorbis.uid) {
+            let parsed = parse_wem(&wem_bytes, path).map_err(KindError::Failed)?;
+            if u32::from_str_radix(hash, 16).ok() != Some(parsed.vorbis.uid) {
                 return Err(KindError::Failed(format!("sound: {path}: its setup hash is not {hash}")));
             }
-            return Ok(v.setup);
+            return wem_to_vorbis(&wem_bytes, lib, path).map(|v| v.setup).map_err(KindError::Failed);
         }
-
-        // the granule at the end of each audio packet: a packet decodes a quarter of its own block plus a quarter of
-        // the one before it (the first none); the last is cut to the medium's declared length
-        let mut granules = Vec::with_capacity(v.audio.len());
-        let mut end = 0u32;
-        for (i, b) in v.blocks.iter().enumerate() {
-            if i > 0 {
-                end += (v.blocks[i - 1] + b) / 4;
-            }
-            granules.push(end.min(vorbis.samples));
-        }
-        if granules.is_empty() || end < vorbis.samples {
-            return Err(KindError::Failed(format!(
-                "sound: {path}: {} samples declared, the packets hold {end}",
-                vorbis.samples
-            )));
-        }
-        if w.loops.len() > 1 {
-            return Err(KindError::Failed(format!("sound: {path}: {} loops", w.loops.len())));
-        }
-        let norm = match &w.analysis {
-            Some(a) if a.norm_gain > 0.0 => round3(20.0 * mvs_math::libm::log10(f64::from(a.norm_gain))),
-            _ => 0.0,
-        };
-        let header = MediumHeader {
-            rate: w.rate,
-            channels: w.channels,
-            mask: w.mask.unwrap_or(0),
-            frames: vorbis.samples,
-            // the 'smpl' end is inclusive: the exclusive end is one more
-            loop_points: w.loops.first().map(|l| [l.start, l.end + 1]),
-            norm,
-            setup: setup_path(vorbis.uid),
-            ident: v.ident,
-        };
-        let packets: Vec<(&[u8], u32)> = v.audio.iter().map(Vec::as_slice).zip(granules).collect();
-        Ok(encode_medium(&header, &packets))
+        encode_wem(&wem_bytes, lib, path).map(|encoded| encoded.medium).map_err(KindError::Failed)
     }
+}
+
+/// Reuses the Classic pack's Wwise media format with codebooks from a local shipping executable.
+pub(crate) struct ReleaseWemEncoder(CodebookLibrary);
+
+impl ReleaseWemEncoder {
+    pub(crate) fn new(exe: &[u8]) -> Result<Self, String> {
+        exe_codebooks(exe).map(Self)
+    }
+
+    pub(crate) fn encode(&self, bytes: &[u8], path: &str) -> Result<EncodedWem, String> {
+        encode_wem(bytes, &self.0, path)
+    }
+}
+
+pub(crate) struct EncodedWem {
+    pub(crate) medium: Vec<u8>,
+    pub(crate) setup_path: String,
+    pub(crate) setup: Vec<u8>,
+    pub(crate) reference: MediaRef,
+}
+
+fn encode_wem(wem_bytes: &[u8], lib: &CodebookLibrary, path: &str) -> Result<EncodedWem, String> {
+    let w = parse_wem(wem_bytes, path)?;
+    let v = wem_to_vorbis(wem_bytes, lib, path)?;
+    let vorbis = w.vorbis;
+    // The first packet contributes no decoded frames. Subsequent packets overlap their predecessor.
+    let mut granules = Vec::with_capacity(v.audio.len());
+    let mut end = 0u32;
+    for (i, b) in v.blocks.iter().enumerate() {
+        if i > 0 {
+            end += (v.blocks[i - 1] + b) / 4;
+        }
+        granules.push(end.min(vorbis.samples));
+    }
+    if granules.is_empty() || end < vorbis.samples {
+        return Err(format!("sound: {path}: {} samples declared, the packets hold {end}", vorbis.samples));
+    }
+    if w.loops.len() > 1 {
+        return Err(format!("sound: {path}: {} loops", w.loops.len()));
+    }
+    let norm = match &w.analysis {
+        Some(a) if a.norm_gain > 0.0 => round3(20.0 * mvs_math::libm::log10(f64::from(a.norm_gain))),
+        _ => 0.0,
+    };
+    let setup_path = setup_path(vorbis.uid);
+    let header = MediumHeader {
+        rate: w.rate,
+        channels: w.channels,
+        mask: w.mask.unwrap_or(0),
+        frames: vorbis.samples,
+        loop_points: w.loops.first().map(|l| [l.start, l.end + 1]),
+        norm,
+        setup: setup_path.clone(),
+        ident: v.ident,
+    };
+    let packets: Vec<(&[u8], u32)> = v.audio.iter().map(Vec::as_slice).zip(granules).collect();
+    Ok(EncodedWem {
+        medium: encode_medium(&header, &packets),
+        setup_path,
+        setup: v.setup,
+        reference: MediaRef {
+            path: path.to_owned(),
+            rate: header.rate,
+            channels: header.channels,
+            mask: w.mask,
+            frames: header.frames,
+            loop_points: header.loop_points,
+            norm: Some(norm),
+            ..MediaRef::default()
+        },
+    })
 }

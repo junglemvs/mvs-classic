@@ -112,6 +112,11 @@ pub enum MoveFxKind {
     FastFall,
     WallOn,
     WallOff,
+    MarcelineWindRight,
+    MarcelineWindLeft,
+    MarcelineWindUp,
+    MarcelineWindDown,
+    MarcelineBardZone,
 }
 
 /// `disguiseFx`'s `kind`.

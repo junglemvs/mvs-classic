@@ -10,12 +10,14 @@ mod dodge;
 mod elemental_projectile;
 mod hooks;
 mod ice_projectile;
+mod marceline;
 mod marks;
 mod misc;
 pub mod reach;
 
 pub use conds::has_debuff;
 pub use hooks::{PerkDealer, armor_pack, check_for_blast_box_bounce, projectile_dealer};
+pub(crate) use marceline::{allow_tornado, bard_speed, lifesteal, side_special_grab, throw_grabbed, tornado_construct, tornado_step};
 
 use crate::Real;
 use crate::State;
@@ -38,25 +40,69 @@ use mvs_data::value::{Props, Value};
 #[derive(State, Copy, Debug)]
 pub enum PerkExt {
     /// `Buff_InMemoriam_C` `MemoriamState`: Active and the EndActive timer's tick (-1: none).
-    Memoriam { active: bool, at: Real },
+    Memoriam {
+        active: bool,
+        at: Real,
+    },
     /// `Buff_Perk_ArmorOnDeath_C` `ArmorDeathState`: 0 the first Delay, 1 the armor's, 2 done.
-    ArmorDeath { phase: u8, left: Real, applied: bool },
+    ArmorDeath {
+        phase: u8,
+        left: Real,
+        applied: bool,
+    },
     /// `Buff_DodgeArmor_C` / `Buff_DodgeReflect_C` `DirState`: Direction and its Delay's ticks left.
-    Dir { dir: Real, left: Real },
+    Dir {
+        dir: Real,
+        left: Real,
+    },
     /// `Buff_OnKnockbackProjectileBlock_C` `BlockState`.
-    Block { stacks: Real, timer: Real, delay: Real },
+    Block {
+        stacks: Real,
+        timer: Real,
+        delay: Real,
+    },
     /// `Buff_LastStand_C` `LastStandState`: the Instigator's fighter id (-1: none).
-    LastStand { by: i32, activated: bool },
+    LastStand {
+        by: i32,
+        activated: bool,
+    },
     /// `Buff_Perk_JumpCount_C` `JumpCountState`: TripleJumpOn, MoreThan1Stack.
-    JumpCount { on: bool, more: bool },
+    JumpCount {
+        on: bool,
+        more: bool,
+    },
     /// `Buff_CollateralDamage_C`: its Instigator.
-    Collateral { by: Option<FighterId> },
+    Collateral {
+        by: Option<FighterId>,
+    },
     /// `Buff_CollateralDamageTracker_C` `TrackerState`.
-    Tracker { dmg: Real, buffer: bool, left: Real, by: Option<FighterId> },
+    Tracker {
+        dmg: Real,
+        buffer: bool,
+        left: Real,
+        by: Option<FighterId>,
+    },
     /// `Buff_DetonateFromMelee_C` `DetonateState`: DetonateOnHit.
-    Detonate { latch: bool },
+    Detonate {
+        latch: bool,
+    },
     /// `Buff_ProjectileApplyBuffAfterGrounded_C` `GroundState`: SecondsRemaining, IsCharged.
-    Grounded { left: Real, charged: bool },
+    Grounded {
+        left: Real,
+        charged: bool,
+    },
+    Empress {
+        victim: Option<FighterId>,
+        throw_at: i32,
+        lifesteal_until: i32,
+        ready_at: i32,
+    },
+    WindCooldown { ready_at: i32 },
+    Bard {
+        center: [Real; 2],
+        charged_at: i32,
+        ends_at: i32,
+    },
 }
 
 impl PerkExt {
@@ -75,6 +121,9 @@ impl PerkExt {
             C::BuffCollateralDamageTracker => PerkExt::Tracker { dmg: 0.0, buffer: false, left: 0.0, by: None },
             C::BuffDetonateFromMelee => PerkExt::Detonate { latch: false },
             C::BuffProjectileApplyBuffAfterGrounded => PerkExt::Grounded { left: 0.0, charged: false },
+            C::MarcelineEmpress => PerkExt::Empress { victim: None, throw_at: -1, lifesteal_until: -1, ready_at: -1 },
+            C::MarcelineWindTunnels => PerkExt::WindCooldown { ready_at: -1 },
+            C::MarcelineBard => PerkExt::Bard { center: [0.0; 2], charged_at: -1, ends_at: -1 },
             _ => return None,
         })
     }
@@ -399,5 +448,6 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
     misc::register(r)?;
     elemental_projectile::register(r)?;
     ice_projectile::register(r)?;
+    marceline::register(r)?;
     Ok(())
 }

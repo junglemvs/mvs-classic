@@ -464,6 +464,14 @@ fn serve_spawn(w: &mut World, f: FighterId, r: &SpawnRequest) {
         return;
     }
     if let Some(ih) = item_hooks(w, r.cls) {
+        // Comp_Spawner equips an attached item directly. The note only fills an empty hand.
+        if r.cls == name!("Item_MarcelineNote_C") && truthy(&np, "AttachToActor") {
+            if w.fighter(f).items.held_item.is_none() {
+                let it = crate::world::items::spawn_and_equip_item(w, f, r.cls);
+                item_spawned(w, it, f);
+            }
+            return;
+        }
         // A registered ItemActorParent child. CompSpawnActor with socket None: the attach actor's location - (0, 0,
         // 100) plus the notify's translation (as Projectile's constructor), the direction mirrored by the owner's
         // facing.
@@ -529,6 +537,11 @@ fn serve_spawn(w: &mut World, f: FighterId, r: &SpawnRequest) {
             return;
         }
     };
+    if r.cls == name!("CustomProjectileB_C") && w.fighter(f).ch == name!("marceline")
+        && (truthy(&np, "MarcelineWindOnly") || !crate::combat::perks::allow_tornado(w, f))
+    {
+        return;
+    }
     let hooks = proj_hooks(w, r.cls);
     // A registered projectile class (a ParentProjectilePhysics child, or a SpawnedActorParent child with a
     // ProjectileMovement such as Superman's ice pellet) may bring its own state beside the constructor's

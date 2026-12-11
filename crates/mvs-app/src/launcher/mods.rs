@@ -12,7 +12,7 @@ use std::time::{Instant, SystemTime};
 
 use mvs_pak::mods::{ModList, ModReport, display_name, mod_paks, scan};
 use mvs_release::zip;
-use mvs_ui::launcher::mods::{Applied, ModFile, ModsView, on_count, rows};
+use mvs_ui::launcher::mods::{Applied, ModFile, ModRow, ModsView, on_count, rows};
 use mvs_ui::launcher::{Note, Tone, words as w};
 
 /// The folder is looked at this often, s.
@@ -58,6 +58,7 @@ pub struct Mods {
     /// The folders inside the mods folder's folders that hold a `.pak` (too deep to be listed).
     deep: Vec<String>,
     report: Option<ModReport>,
+    characters: Vec<ModRow>,
     /// What the last add did, and a list that could not be saved.
     notes: Vec<Note>,
     /// The list's or the files' changes so far, and the count the last state answer was asked at: the layer's state
@@ -123,6 +124,7 @@ impl Mods {
             seen: Vec::new(),
             deep: Vec::new(),
             report: None,
+            characters: Vec::new(),
             notes: Vec::new(),
             changes: 0,
             answered: 0,
@@ -219,6 +221,21 @@ impl Mods {
     /// The report of the layer in `store`, read again (after an apply).
     pub fn read_report(&mut self, store: &Path) {
         self.report = mvs_import::mods::read_report(store);
+        self.characters = mvs_store::chars_layer::read_chars(&mvs_store::chars_layer::chars_dir(store))
+            .ok()
+            .flatten()
+            .into_iter()
+            .flat_map(|manifest| manifest.characters)
+            .map(|entry| ModRow {
+                file: format!("character:{}", entry.key),
+                name: entry.key.chars().take(1).flat_map(char::to_uppercase).chain(entry.key.chars().skip(1)).collect(),
+                on: true,
+                character: true,
+                applied: true,
+                changes: w::CHARACTER_MOD_INSTALLED.to_owned(),
+                ..ModRow::default()
+            })
+            .collect();
     }
 
     /// The "Use mods" switch set.
@@ -308,10 +325,12 @@ impl Mods {
         for n in &self.deep {
             notes.push(Note::new(w::deep_pak(n), Tone::Warn));
         }
+        let mut rows = rows(&self.list, &files, self.report.as_ref());
+        rows.extend(self.characters.iter().cloned());
         ModsView {
             use_mods: self.list.use_mods,
             folder: self.dir.display().to_string(),
-            rows: rows(&self.list, &files, self.report.as_ref()),
+            rows,
             applied,
             notes,
             on: on_count(&self.list),
