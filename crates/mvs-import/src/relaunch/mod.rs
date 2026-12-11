@@ -21,7 +21,7 @@ pub mod inspect;
 pub mod install_char;
 mod particles;
 mod ringout;
-pub use ringout::probe_ringouts;
+pub use ringout::export_ringouts;
 pub mod reparent_material;
 pub mod ue5_combat;
 

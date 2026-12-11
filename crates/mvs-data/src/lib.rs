@@ -243,7 +243,7 @@ impl GameData {
             stage_manifest: st.manifest.clone(),
             spawn_areas: st.spawn_areas.clone(),
             perks: copy(store, path::PERKS)?,
-            ring_outs: copy(store, path::RING_OUTS)?,
+            ring_outs: with_mod_ring_outs(store, copy(store, path::RING_OUTS)?),
             announcer: copy(store, path::ANNOUNCER)?,
             arcade: copy(store, path::ARCADE)?,
             mutators: copy(store, path::MUTATORS)?,
@@ -373,6 +373,16 @@ pub fn char_data(store: &mvs_store::Store, key: &str) -> Result<Arc<CharData>, D
         },
         |_| size,
     )
+}
+
+/// (mods) The table with the added ring-outs.
+fn with_mod_ring_outs(store: &mvs_store::Store, mut table: RingOutTable) -> RingOutTable {
+    for (name, added) in store.skin_mods().flat_map(|skin| &skin.ringouts) {
+        if let Ok(asset) = serde_json::from_value(added.asset.clone()) {
+            table.assets.entry(name.clone()).or_insert(asset);
+        }
+    }
+    table
 }
 
 /// The announcer pack this machine hears (PreferencesManager LoadStoredAnnouncerPackAssetData: the pack at

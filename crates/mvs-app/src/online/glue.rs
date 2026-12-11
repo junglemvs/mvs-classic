@@ -579,6 +579,7 @@ pub fn mod_ids(store: &mvs_store::Store) -> (String, String) {
         .skin_mods()
         .flat_map(|s| s.taunts.iter().flat_map(|(k, p)| p.table.keys().map(move |n| format!("{k}/{n}"))))
         .collect();
+    taunts.extend(store.skin_mods().flat_map(|s| s.ringouts.keys().cloned()));
     taunts.sort();
     let cos = if taunts.is_empty() { String::new() } else { hash53(&taunts.join(";")) };
     (suffix, cos)

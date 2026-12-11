@@ -893,6 +893,12 @@ impl Bundle {
                         menu.cosmetics.announcer.push(item);
                     }
                 }
+                for added in skin.ringouts.values() {
+                    let Ok(item) = serde_json::from_value::<CosmeticItem>(added.menu.clone()) else { continue };
+                    if !menu.cosmetics.ringout.iter().any(|old| old.slug == item.slug) {
+                        menu.cosmetics.ringout.push(item);
+                    }
+                }
                 for (key, pack) in &skin.taunts {
                     for row in &pack.menu {
                         let Ok(item) = serde_json::from_value::<CosmeticItem>(row.clone()) else { continue };

@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::Manifest;
 
-pub(crate) const KINDS: &[&str] = &["texture", "material", "skeleton", "mesh", "animation", "menuscene", "sound", "soundbank"];
+pub(crate) const KINDS: &[&str] = &["texture", "material", "skeleton", "mesh", "animation", "menuscene", "sound", "soundbank", "particles"];
 
 /// A new variant's visual records. All four use the same SkinData asset name.
 #[derive(Clone, Debug, Deserialize)]
@@ -40,6 +40,15 @@ pub struct Announcer {
     pub events: IndexMap<String, Value>,
 }
 
+/// An added ring-out: its asset for the gamedata's table, its row for the menu's catalogue, its events for the InitBank.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct RingOut {
+    pub asset: Value,
+    pub menu: Value,
+    #[serde(default)]
+    pub events: IndexMap<String, Value>,
+}
+
 /// A skin mod is cosmetic data and supplemental asset packs.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -57,6 +66,9 @@ pub struct SkinMod {
     pub taunts: IndexMap<String, TauntPack>,
     #[serde(default)]
     pub announcers: Vec<Announcer>,
+    /// By asset name (a `Mod_` name: online it plays only when every player has the pack).
+    #[serde(default)]
+    pub ringouts: IndexMap<String, RingOut>,
     /// A single-file mod's packs: where each lies in the file.
     #[serde(skip)]
     parts: Option<IndexMap<String, (u64, u64)>>,

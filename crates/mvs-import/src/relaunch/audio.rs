@@ -325,7 +325,7 @@ pub(super) fn convert_audio(
     let mut output = AudioPacks { media: IndexMap::new(), banks: IndexMap::new(), events: BTreeSet::new() };
     let mut refs: BTreeMap<u32, Option<MediaRef>> = BTreeMap::new();
     let mut unsupported = 0;
-    for (prefix, localized) in [("sfx", false), ("vo", true), ("announcer", true)] {
+    for (prefix, localized) in [("sfx", false), ("vo", true), ("announcer", true), ("blastbox", false)] {
         let file = format!("{prefix}_{code}.bnk").to_ascii_lowercase();
         let Some(path) = pak.paths().find(|path| {
             let low = path.to_ascii_lowercase();
