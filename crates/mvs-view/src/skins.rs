@@ -578,8 +578,29 @@ impl FighterDraws {
             }
             draws.skin_slots[&variant.name] = variant.slots.clone();
             draws.looks.insert(variant.name.clone(), meshes);
+            // (Velma's props are the pawn's static meshes, keyed "<skin>.<prop>" in the fighter's actors: an added
+            // skin has none of its own, so it takes the base skin's, or her megaphone and the rest never draw)
+            if key == "velma" {
+                draws.add_prop_rows(&variant.name);
+            }
         }
         Ok(draws)
+    }
+
+    /// `skin`'s props, copied from the base skin's rows (the actors keyed "Velma.<prop>"), where it has none.
+    fn add_prop_rows(&mut self, skin: &str) {
+        let Some(actors) = self.actors.as_object_mut() else { return };
+        let base: Vec<(String, serde_json::Value)> = actors
+            .iter()
+            .filter_map(|(k, v)| Some((k.strip_prefix("Velma.")?.to_owned(), v.clone())))
+            .collect();
+        for (prop, mut row) in base {
+            let key = format!("{skin}.{prop}");
+            if !actors.contains_key(&key) {
+                row["skin"] = serde_json::Value::String(skin.to_owned());
+                actors.insert(key, row);
+            }
+        }
     }
 
     /// [`FighterDraws::load`] once per store: the store's one copy, shared by every match and preview of the fighter.
