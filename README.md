@@ -28,12 +28,11 @@ data and mod packs. [Custom character guide](docs/custom-characters.md)
 - [Roster Skins](#roster-skins)
 - [Taunts and Ringouts](#taunts-and-ringouts)
 - [Arya Extra Perks](#arya-extra-perks)
-- [Goth Velma](#goth-velma)
 
 ### Marceline and Marshall Lee
 
 Marceline joins the roster with three signature perks. Marshall Lee is
-a selectable Marceline skin. Use the character bundle, live tune, and
+a selectable Marceline skin. Use the character bundle and the
 Marshall Lee skin together in Mod Playtest.
 
 ### Roster Skins
@@ -55,13 +54,6 @@ An optional gameplay pack. **Quick Draw** lets Arya cancel normals
 and up special into dagger throw. **Falling Facade** lets her fast-fall
 during her aerial face stun. Use it in Mod Playtest.
 [Download the perk toggle](https://github.com/sycaustik/mvs-classic-mods/releases/download/addon-0.2.2-preview.1/Arya-Extra-Perks.mvsperks)
-
-### Goth Velma
-
-A local texture override for Velma. A separate texture-only test with
-both clients running the official executable reached Quick Play
-matchmaking.
-
 
 ## Compatibility tested
 
