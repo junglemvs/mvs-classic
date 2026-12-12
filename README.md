@@ -51,7 +51,7 @@ verified `Roster-Skins.mvsskins` file onto the launcher.
 A standalone collection of 28 taunts and 56 ringouts that also includes
 the announcer packs. In the tested mixed match, both players saw the
 default ringout. See the Sunglasses taunt note below.
-[Download Taunts and Ringouts](https://github.com/sycaustik/mvs-classic-mods/releases/download/addon-0.2.2-preview.1/Taunts-and-Ringouts.mvsskins)
+[Download Taunts and Ringouts ZIP](https://github.com/sycaustik/mvs-classic-mods/releases/download/addon-0.2.2-preview.1/Taunts-and-Ringouts.zip) (116 MB). Extract it and drop the enclosed mod file onto the launcher.
 
 ### Arya Extra Perks
 
