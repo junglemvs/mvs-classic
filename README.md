@@ -3,7 +3,7 @@
 An independent Windows launcher add-on for MVS Classic v0.2.2. It opens the
 official game or a separate profile for testing mods.
 
-[Download Classic Mod Installer](https://github.com/sycaustik/classic-mod-installer/releases/tag/addon-0.2.2-preview.1)
+[Download Classic Mod Installer](https://github.com/sycaustik/classic-mod-installer/releases/tag/addon-0.2.2-preview.2)
 
 ## Set up
 
@@ -14,22 +14,17 @@ official game or a separate profile for testing mods.
 3. Drop a mod file onto `Play Online or Drop Mod.exe`. The first drop
    prepares a separate Mod Playtest profile from your existing import.
 
-### Add files to the mods folder
+### Play mods from the folder
 
-After the first drop, close Mod Playtest and copy files directly into
-`Mod Playtest\data\mods`, beside the installer.
+Close Mod Playtest and put your files in `Mod Playtest\data\mods`, beside
+the installer. You can create that folder before the first launch.
 
-- **Characters.** Place `.mvschar` bundles in this folder. Characters
-  install when Mod Playtest starts.
-- **Other mods.** Extract the download if it came as a ZIP, then put the
-  supported mod file in the same folder. Skin, taunt, and ringout packs
-  use `.mvsskins` files.
+- **Characters.** Copy `.mvschar` bundles into the folder.
+- **Cosmetics.** Extract downloaded ZIPs first, then copy the
+  `.mvsskins` files into the same folder.
 
-Open your installed mods from PowerShell in the installer folder:
-
-```powershell
-& '.\Play Online or Drop Mod.exe' --mod-playtest
-```
+Double-click **Play Installed Mods.exe** to start the playtest. On the
+first launch it prepares the separate profile from your official install.
 
 
 Double-click the add-on for official play. Disabling the last gameplay mod
@@ -55,6 +50,7 @@ a private relay.
 your own version of the launcher or mod runtime. The source uses the MIT license.
 
 - [Launcher source](tools/drop-addon/Launch.cs)
+- [Installed-mods shortcut source](tools/drop-addon/PlayInstalledMods.cs)
 - [Custom character guide](docs/custom-characters.md)
 - [Development guide](docs/development.md)
 - [Upstream project and credits](UPSTREAM.md)
