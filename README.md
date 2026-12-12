@@ -54,6 +54,7 @@ default ringout. See the Sunglasses taunt note below.
 An optional gameplay pack. **Quick Draw** lets Arya cancel normals
 and up special into dagger throw. **Falling Facade** lets her fast-fall
 during her aerial face stun. Use it in Mod Playtest.
+[Download the perk toggle](https://github.com/sycaustik/mvs-classic-mods/releases/download/addon-0.2.2-preview.1/Arya-Extra-Perks.mvsperks)
 
 ### Goth Velma
 
