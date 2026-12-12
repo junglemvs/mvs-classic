@@ -1,9 +1,9 @@
-# MVS Classic Mods Add-on
+# Classic Mod Installer
 
 An independent Windows launcher add-on for MVS Classic v0.2.2. It opens the
 official game or a separate profile for testing mods.
 
-[Download the drag-and-drop add-on](https://github.com/sycaustik/mvs-classic-mods/releases/tag/addon-0.2.2-preview.1)
+[Download Classic Mod Installer](https://github.com/sycaustik/classic-mod-installer/releases/tag/addon-0.2.2-preview.1)
 
 ## Set up
 
@@ -16,14 +16,21 @@ official game or a separate profile for testing mods.
 
 ### Add files to the mods folder
 
-After the first drop, you can put additional mod files directly in
-`Mod Playtest\data\mods`, beside the add-on launcher. Close Mod Playtest
-before copying the files. To open the installed mods again, run this
-from the add-on folder in PowerShell:
+After the first drop, close Mod Playtest and copy files directly into
+`Mod Playtest\data\mods`, beside the installer.
+
+- **Characters.** Place `.mvschar` bundles in this folder. Characters
+  install when Mod Playtest starts.
+- **Other mods.** Extract the download if it came as a ZIP, then put the
+  supported mod file in the same folder. Skin, taunt, and ringout packs
+  use `.mvsskins` files.
+
+Open your installed mods from PowerShell in the installer folder:
 
 ```powershell
 & '.\Play Online or Drop Mod.exe' --mod-playtest
 ```
+
 
 Double-click the add-on for official play. Disabling the last gameplay mod
 from Mod Playtest opens the official build. Drop the gameplay mod file again
@@ -44,7 +51,7 @@ a private relay.
 
 ## Source and credits
 
-[Fork this repo](https://github.com/sycaustik/mvs-classic-mods/fork) to build
+[Fork this repo](https://github.com/sycaustik/classic-mod-installer/fork) to build
 your own version of the launcher or mod runtime. The source uses the MIT license.
 
 - [Launcher source](tools/drop-addon/Launch.cs)
