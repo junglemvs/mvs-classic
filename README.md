@@ -20,7 +20,7 @@ disabling the last gameplay mod opens the official build. Drop its mod
 file again to re-enable it in the playtest.
 
 The release contains the launcher and mod runtime. Bring your own game
-data and mod packs. [Custom character guide](docs/custom-characters.md)
+data. Optional mod downloads are listed below. [Custom character guide](docs/custom-characters.md)
 
 ## Mods
 
@@ -32,21 +32,26 @@ data and mod packs. [Custom character guide](docs/custom-characters.md)
 ### Marceline and Marshall Lee
 
 Marceline joins the roster with three signature perks. Marshall Lee is
-a selectable Marceline skin. Use the character bundle and the
-Marshall Lee skin together in Mod Playtest.
+a selectable Marceline skin. Drop the single character bundle onto the launcher.
+[Download Marceline with Marshall Lee](https://github.com/sycaustik/mvs-classic-mods/releases/download/addon-0.2.2-preview.1/Marceline-with-Marshall-Lee.mvschar)
 
 ### Roster Skins
 
 A standalone collection of 270 variants across 23 fighters. Vanilla
-clients use the fighter's default skin for variants they don't have.
-[Mixed-client test](#compatibility-tested)
+clients use the fighter's default skin if a variant is missing.
+
+Download [part 1](https://github.com/sycaustik/mvs-classic-mods/releases/download/addon-0.2.2-preview.1/Roster-Skins.mvsskins.part01),
+[part 2](https://github.com/sycaustik/mvs-classic-mods/releases/download/addon-0.2.2-preview.1/Roster-Skins.mvsskins.part02), and
+[part 3](https://github.com/sycaustik/mvs-classic-mods/releases/download/addon-0.2.2-preview.1/Roster-Skins.mvsskins.part03). Save all three beside the
+[join helper](https://github.com/sycaustik/mvs-classic-mods/releases/download/addon-0.2.2-preview.1/Join-Roster-Skins.cmd), then run the helper. Drop the
+verified `Roster-Skins.mvsskins` file onto the launcher.
 
 ### Taunts and Ringouts
 
 A standalone collection of 28 taunts and 56 ringouts that also includes
 the announcer packs. In the tested mixed match, both players saw the
 default ringout. See the Sunglasses taunt note below.
-[Mixed-client test](#compatibility-tested)
+[Download Taunts and Ringouts](https://github.com/sycaustik/mvs-classic-mods/releases/download/addon-0.2.2-preview.1/Taunts-and-Ringouts.mvsskins)
 
 ### Arya Extra Perks
 
