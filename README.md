@@ -34,11 +34,6 @@ to re-enable it in the playtest.
 - [Marceline and Marshall Lee](https://github.com/sycaustik/mvs-classic-marceline)
 - [Roster Skins, Taunts, and Ringouts](https://github.com/sycaustik/mvs-classic-cosmetics)
 
-### Arya Extra Perks
-
-An optional gameplay toggle for **Quick Draw** and **Falling Facade**.
-[Download the perk toggle](https://github.com/sycaustik/mvs-classic-mods/releases/download/addon-0.2.2-preview.1/Arya-Extra-Perks.mvsperks).
-
 ## Compatibility tested
 
 Disabling the last gameplay mod returned the playtest to official v0.2.2,
