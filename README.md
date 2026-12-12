@@ -44,6 +44,9 @@ a private relay.
 
 ## Source and credits
 
+[Fork this repo](https://github.com/sycaustik/mvs-classic-mods/fork) to build
+your own version of the launcher or mod runtime. The source uses the MIT license.
+
 - [Launcher source](tools/drop-addon/Launch.cs)
 - [Custom character guide](docs/custom-characters.md)
 - [Development guide](docs/development.md)
