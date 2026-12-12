@@ -32,6 +32,7 @@ pub struct Bundle {
     pub palette_defaults: IndexMap<String, [f32; 4]>,
     /// Each ported character's CharacterSelectPortraitMaterial by the port's character name (the hud bundle).
     pub portraits: IndexMap<String, String>,
+    pub skin_portraits: IndexMap<String, String>,
     /// The Game target's strings the graphs set at run time, by key.
     pub texts: IndexMap<String, String>,
     /// The UI materials a brush or a graph names: the bundle's name -> the material's object path.
@@ -838,6 +839,19 @@ struct TexturesOnly {
     textures: IndexMap<String, TextureInfo>,
 }
 
+#[derive(Deserialize)]
+struct HudSkinCatalogue {
+    fighters: IndexMap<String, HudSkinFighter>,
+    #[serde(default)]
+    materials: IndexMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct HudSkinFighter {
+    #[serde(default)]
+    skins: Vec<SkinInfo>,
+}
+
 /// The ui kind's entry path of `entry` (`hud`, `menu`).
 /// The stages of `stages` (the gamedata kind's, by level) that hold a big match, per team style (Versus plays as
 /// 2v2): each stage's data is the store's one copy, which `stage_levels` has read already.
@@ -877,6 +891,33 @@ impl Bundle {
         let pack = store.kind("ui")?;
         let path = entry_path(&pack, entry)?;
         let mut b = Bundle::parse(&pack.bytes(&path)?, &path)?;
+        if entry == "hud" && let Ok(materials) = store.kind("material") {
+            if let Ok(menu_path) = entry_path(&pack, "menu")
+                && let Ok(bytes) = pack.bytes(&menu_path)
+                && let Ok(menu) = serde_json::from_slice::<HudSkinCatalogue>(&bytes)
+            {
+                for fighter in menu.fighters.values() {
+                    for variant in fighter.skins.iter().filter(|v| !v.is_default) {
+                        let Some(material) = menu.materials.get(&variant.icon) else { continue };
+                        let material = material_object_path(material);
+                        if !materials.has(material) { continue; }
+                        b.materials.entry(variant.icon.clone()).or_insert_with(|| material.to_owned());
+                        b.skin_portraits.entry(variant.name.clone()).or_insert_with(|| variant.icon.clone());
+                    }
+                }
+            }
+            for skin in store.skin_mods() {
+                for variant in skin.fighters.values().flatten() {
+                    let Some(portrait) = variant.menu.get("hudPortrait").or_else(|| variant.menu.get("icon"))
+                        .and_then(Value::as_str) else { continue };
+                    let Some(material) = skin.materials.get(portrait) else { continue };
+                    let material = material_object_path(material);
+                    if !materials.has(material) { continue; }
+                    b.materials.entry(portrait.to_owned()).or_insert_with(|| material.to_owned());
+                    b.skin_portraits.entry(variant.name.clone()).or_insert_with(|| portrait.to_owned());
+                }
+            }
+        }
         if let Some(menu) = &mut b.menu {
             for skin in store.skin_mods() {
                 for (name, material) in &skin.materials {
@@ -1111,6 +1152,7 @@ impl Bundle {
                 .collect(),
             textures: r.textures,
             portraits: r.portraits,
+            skin_portraits: IndexMap::new(),
             texts: r.texts,
             input_icons: r.input_icons,
             hud_soft_textures: if menu.is_none() { r.soft_textures } else { Vec::new() },

@@ -367,12 +367,12 @@ pub struct Fx {
     pawn_ids: Vec<i32>,
     followers: Vec<(SystemId, Follow)>,
     colours: Vec<FighterColour>,
+    notify_palette: Option<[mvs_view::skins::Rgba; 5]>,
     me: usize,
     online: bool,
     ring_outs: ring_out::RingOuts,
     started: bool,
     di_ended: Vec<SystemId>,
-    bard_zones: IndexMap<i32, SystemId>,
     drain_auras: IndexMap<i32, SystemId>,
     /// By the actor's sequence number.
     projectiles: IndexMap<i32, ProjFxState>,
@@ -464,12 +464,12 @@ impl Fx {
             followers: Vec::new(),
             snack_destroy: Vec::new(),
             colours: Vec::new(),
+            notify_palette: None,
             me: 0,
             online: false,
             ring_outs: ring_out::RingOuts::new(seed),
             started: false,
             di_ended: Vec::new(),
-            bard_zones: IndexMap::new(),
             drain_auras: IndexMap::new(),
             projectiles: IndexMap::new(),
             chars: CharFx::all(),
@@ -490,6 +490,13 @@ impl Fx {
     pub fn set_local(&mut self, me: usize, online: bool) {
         self.me = me;
         self.online = online;
+    }
+
+    pub fn set_notify_palette(&mut self, prefs: &mvs_view::skins::ViewPrefs) -> Result<()> {
+        self.notify_palette = mvs_view::skins::hud_palette(&self.store)?.map(|rows| {
+            std::array::from_fn(|i| mvs_view::skins::palette_for_index_in(&rows.ui, i, prefs.bound()))
+        });
+        Ok(())
     }
 
     /// The level's surfaces and Emitter actors on the particle player: the stage's
@@ -714,20 +721,6 @@ impl Fx {
         // smoke trails, the modules' actors, the heal, the modules' places, the projectiles' components, the PlayVFX
         // systems' hitpause dilation, the particle tick, then the modules' after-tick.
         self.tick_di_visuals();
-        self.bard_zones.retain(|&id, handle| {
-            let active = world.by_id(id).is_some_and(|fighter| {
-                let pawn = world.fighter(fighter);
-                pawn.life.dead == 0.0 && pawn.buffs.buffs.iter().any(|buff| {
-                    matches!(buff.ext, mvs_sim::combat::BuffExt::Perk(
-                        mvs_sim::combat::perks::PerkExt::Bard { charged_at, ends_at, .. }
-                    ) if (charged_at..ends_at).contains(&world.flow.tick))
-                })
-            });
-            if !active {
-                self.player.deactivate(*handle);
-            }
-            active && self.player.alive(*handle)
-        });
         self.drain_auras(world);
         // (ahead of the events: a new projectile's view placed, its class view's components made)
         self.place_class_items(world, true);
@@ -768,7 +761,6 @@ impl Fx {
         let player = &self.player;
         self.followers.retain(|(h, _)| player.alive(*h));
         self.di_ended.clear();
-        self.bard_zones.clear();
         self.drain_auras.clear();
         self.projectiles.clear();
         self.seconds.clear();
@@ -2098,18 +2090,12 @@ impl Fx {
                 }
                 self.pawns[&id].wall = [h0, h1];
             }
-            MoveFxKind::MarcelineBardZone => {
-                if !self.bard_zones.contains_key(&id)
-                    && let Some(handle) = self.player.spawn(
-                        "PS_Garnet_SPN_Singing_Activate", [0.0, -x, y], [0.0; 3], [1.25; 3], &[("Team", self.team(id))],
-                    )
-                {
-                    self.bard_zones.insert(id, handle);
-                }
-            }
             MoveFxKind::MarcelineSlam => {
-                let feet = y - f64::from(cap_half(w, fid));
-                self.player.spawn("PS_Shaggy_SlamImpact01", [0.0, -x, feet], [0.0; 3], [1.0; 3], &[]);
+                let tint = self.trail_tint(id).unwrap_or([("TrailTint.X", 0.42), ("TrailTint.Y", 0.11), ("TrailTint.Z", 0.86)]);
+                let at = [0.0, -x, y];
+                if self.player.spawn("PS_C031_DownAir_Impact_01_Palette", at, [0.0; 3], [1.0; 3], &tint).is_none() {
+                    self.player.spawn("PS_Shaggy_SlamImpact01", at, [0.0; 3], [1.0; 3], &[]);
+                }
             }
             MoveFxKind::MarcelineWindRight
             | MoveFxKind::MarcelineWindLeft
@@ -2153,6 +2139,14 @@ impl Fx {
         self.player.spawn(SNOW_PUFF, [0.0, -x, feet], [0.0; 3], [SNOW_PUFF_SCALE; 3], &[]);
     }
 
+    fn trail_tint(&self, id: i32) -> Option<[(&'static str, f64); 3]> {
+        let palette = self.notify_palette.as_ref()?;
+        let colour = self.colours.get(id as usize)?;
+        let index = if colour.broker_local { colour.focus_palette } else { colour.team_palette };
+        let rgb = palette.get(index)?;
+        Some([("TrailTint.X", rgb[0]), ("TrailTint.Y", rgb[1]), ("TrailTint.Z", rgb[2])])
+    }
+
     fn end_notify(&mut self, id: i32, n: NotifyRef) {
         let Some(p) = self.pawns.get_mut(&id) else { return };
         if let Some(k) = p.notify.iter().position(|(m, _)| *m == n)
@@ -2173,16 +2167,24 @@ impl Fx {
         let p = &note.p;
         let skin = self.pawns.get(&id).map_or("", |p| p.skin.as_str());
         let Some(ps) = play_vfx_particle(p, skin, self.color_index(id)) else { return };
+        let mut params = Vec::new();
+        if flag(p, "UseTeamColorParam?") {
+            let local = p.get("UseLocalOnlineColoring").and_then(|v| v.as_bool()).unwrap_or(true);
+            params.push(("Team", if local { self.team(id) } else { f64::from(self.color_index(id)) }));
+        }
+        if flag(p, "UsePaletteTrailTint") && let Some(tint) = self.trail_tint(id) {
+            params.extend(tint);
+        }
         let (socket, loc, rot, scale) = mirror_play_vfx(p, left);
         let socket = socket.filter(|s| s != "None" && !s.is_empty());
         let Some(socket) = socket else {
-            // BPI_VFXScaling (@119399-119839): at the mesh, not attached, no Team.
+            // BPI_VFXScaling (@119399-119839): at the mesh, not attached.
             let Some(b) = self.pawns.get(&id).and_then(|p| p.body.as_ref().map(Body::place)) else { return };
             let mr = mesh_rows(b.left);
             let d = mul_row(loc, &mr);
             let at = [0, 1, 2].map(|k| b.loc[k] + d[k]);
             let a = att(at, &compose_rows(&mr, &rot), Some(scale.map(|s| s * b.scale)));
-            self.player.spawn_attached(&ps, &a, 1.0, &[]);
+            self.player.spawn_attached(&ps, &a, 1.0, if flag(p, "UsePaletteTrailTint") { &params } else { &[] });
             return;
         };
         // UseOverrideAttachParent (@751..960): the owner's first SkeletalMeshComponent tagged OverrideAttachParentTag,
@@ -2205,17 +2207,9 @@ impl Fx {
             }
             None => false,
         };
-        let team = if flag(p, "UseTeamColorParam?") {
-            let local = p.get("UseLocalOnlineColoring").and_then(|v| v.as_bool()).unwrap_or(true);
-            Some(if local { self.team(id) } else { f64::from(self.color_index(id)) })
-        } else {
-            None
-        };
-        let team = team.map(|t| [("Team", t)]);
-        let params = team.as_ref().map_or(&[][..], |t| &t[..]);
         let f = self.socket_follow(w, id, Some(&socket), loc, &rot, scale);
         let f = if copy { f.copy() } else { f };
-        let h = self.attach_to_mesh(w, id, &ps, &socket, f, params);
+        let h = self.attach_to_mesh(w, id, &ps, &socket, f, &params);
         if let Some(p) = self.pawns.get_mut(&id) {
             p.notify.retain(|(k, _)| *k != n);
             p.notify.push((n, h));

@@ -2935,7 +2935,7 @@ pub fn apply_hit_behind_entry(
     // attacker's buffs that answer it.
     crate::combat::perks::lifesteal(w, att, taken);
     if hit_box && !light && taken > 0.0 {
-        crate::combat::perks::side_special_grab(w, att, vic, attack_name);
+        crate::combat::perks::side_special_grab(w, att, vic, attack_name, attack_id);
     }
     crate::fighter::match_side::set_attack_vo_tags(w, att, vic);
     // Not ported: BlockHitEnemyDispatch of the victim's DamageManager (pfgDoDamage @21741): no class writes it.

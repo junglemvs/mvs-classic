@@ -2,7 +2,7 @@
 
 use super::{PerkExt, enter, ext, ext_mut, kind, set_ext};
 use crate::Real;
-use crate::combat::{BuffClass, BuffExt, BuffRef};
+use crate::combat::{BuffClass, BuffRef};
 use crate::events::{Event, MoveFxKind, PopKind, UiStateOp, UiStateParams};
 use crate::fighter::FighterId;
 use crate::fighter::common::peers;
@@ -23,25 +23,13 @@ fn empress_begin(w: &mut World, _f: FighterId, buff: BuffRef, _instigator: Optio
     set_ext(w, buff, PerkExt::Empress { victim: None, throw_at: -1, lifesteal_until: -1, ready_at: -1 });
 }
 
-/// The release's air-side special attaches its first confirmed target during the lunge.
-pub(crate) fn lunge_shot_grab(w: &mut World, pr: crate::actors::ProjectileId, vic: FighterId) {
-    let Some(p) = w.actors.projectiles.get(pr) else { return };
-    let (Some(f), cls) = (p.owner, p.cls) else { return };
-    if p.reflect.is_some() || w.names.str(cls) != "CustomProjectileB_C"
-        || (w.fighter(vic).body.x - w.fighter(f).body.x).abs() > GRAB_REACH
+/// Only a direct hit from Marceline's current Side Special can start the grab.
+pub(crate) fn side_special_grab(w: &mut World, f: FighterId, vic: FighterId, attack: Name, attack_id: i32) {
+    if w.fighter(f).ch != crate::name!("marceline")
+        || w.fighter(f).decay.attack_count != attack_id
+        || !crate::fighter::anim::montages::montage_is_active(w, f, attack)
+        || crate::fighter::in_hitstun(w, f)
     {
-        return;
-    }
-    if let Some(attack) = w.names.get("Shaggy_Charge_Montage") {
-        side_special_grab(w, f, vic, attack);
-    }
-}
-
-/// How near the victim has to be for her shot's hit to count as her catching them.
-const GRAB_REACH: Real = 560.0;
-
-pub(crate) fn side_special_grab(w: &mut World, f: FighterId, vic: FighterId, attack: Name) {
-    if w.fighter(f).ch != crate::name!("marceline") || crate::fighter::in_hitstun(w, f) {
         return;
     }
     let air = w.names.str(attack) == "Shaggy_Air_Charge_Montage";
@@ -101,8 +89,9 @@ fn empress_tick(w: &mut World, f: FighterId, buff: BuffRef) -> bool {
         crate::combat::holds::end_hold_buff(w, vic);
         throw_grabbed(w, f, vic, true);
         until = now.saturating_add(LIFESTEAL_TICKS);
-        let id = w.fighter(vic).id;
-        let (x, y) = (w.fighter(vic).body.x, crate::fighter::actor_y(w, vic));
+        let id = w.fighter(f).id;
+        let x = w.fighter(vic).body.x;
+        let y = crate::fighter::actor_y(w, vic) - crate::fighter::capsule_half(w, vic);
         w.events.push(Event::MoveFx { fighter: id, kind: MoveFxKind::MarcelineSlam, x, y });
     }
     set_ext(w, buff, PerkExt::Empress { victim: None, throw_at: -1, lifesteal_until: until, ready_at });
@@ -147,31 +136,34 @@ pub(crate) fn lifesteal(w: &mut World, f: FighterId, damage: Real) {
 }
 
 const WIND: crate::names::Name = crate::name!("Perk_C031_WindTunnels_C");
-const CHARGE_TICKS: i32 = 66;
-const ZONE_TICKS: i32 = 480;
-const ZONE_RADIUS: Real = 450.0;
+const CHARGE_TICKS: i32 = 84;
+const BOOST_TICKS: i32 = 480;
 const WIND_COOLDOWN: i32 = 300;
 
 fn bard_begin(w: &mut World, _f: FighterId, buff: BuffRef, _instigator: Option<FighterId>, _duration: Option<Real>) {
-    set_ext(w, buff, PerkExt::Bard { center: [0.0; 2], charged_at: -1, ends_at: -1 });
+    set_ext(w, buff, PerkExt::Bard { charged_at: -1 });
 }
 
 fn playing_bass(w: &World, f: FighterId) -> bool {
-    use crate::fighter::anim::montages::montage_is_active;
-    w.names.get("Shaggy_RageBuilder_Montage").is_some_and(|name| montage_is_active(w, f, name))
+    use crate::fighter::anim::{MontageSlot, instance_section, slot_blending_out};
+    instance_section(w, f, MontageSlot::Main).is_some_and(|(montage, section)| {
+        montage == crate::name!("Shaggy_RageBuilder_Montage")
+            && !w.names.str(section).eq_ignore_ascii_case("End")
+            && !slot_blending_out(w, f, MontageSlot::Main)
+    })
 }
 
-const GAUGE: Name = crate::name!("MarcelineBard");
+const CHARGE_GAUGE: Name = crate::name!("MarcelineBardCharge");
+const BOOST_GAUGE: Name = crate::name!("MarcelineBard");
 
-/// The HUD countdown by her, as Garnet's music state: the strum's charge, then the zone's time left.
-fn gauge(w: &mut World, f: FighterId, ticks: i32) {
+fn charge_gauge(w: &mut World, f: FighterId, elapsed: i32) {
     w.fighter_mut(f).controls.ui_state_ops.push(UiStateOp::Add(UiStateParams {
-        id: GAUGE,
-        state_type: 2,
-        display_type: 0,
-        current_value: -1.0,
-        max_value: -1.0,
-        timer: ticks as Real / 60.0,
+        id: CHARGE_GAUGE,
+        state_type: 1,
+        display_type: 4,
+        current_value: elapsed as Real,
+        max_value: CHARGE_TICKS as Real,
+        timer: -1.0,
         icon_material: crate::name!("MI_State_Music"),
         active: true,
         pop_text: Name::NONE,
@@ -180,18 +172,35 @@ fn gauge(w: &mut World, f: FighterId, ticks: i32) {
     }));
 }
 
-/// Holds the strum on its loop while she charges (`end` false), or runs the montage out (`end` true): the bass
-/// montage's "Loop" section is played again just before it ends, as Garnet's song stays up while it is held.
-fn bass_hold(w: &mut World, f: FighterId, end: bool) {
+fn grant_bard_speed(w: &mut World, f: FighterId, until: i32) {
+    let now = w.flow.tick;
+    let ctrl = &mut w.fighter_mut(f).controls;
+    ctrl.marceline_bard_speed_until = crate::fighter::anim::ReadyAt(until);
+    let seconds = (until - now) as Real / 60.0;
+    ctrl.ui_state_ops.push(UiStateOp::Add(UiStateParams {
+        id: BOOST_GAUGE,
+        state_type: 2,
+        display_type: 0,
+        current_value: -1.0,
+        max_value: -1.0,
+        timer: seconds,
+        icon_material: crate::name!("MI_State_Music"),
+        active: true,
+        pop_text: Name::NONE,
+        auto_remove_time: seconds,
+        subicon: None,
+    }));
+}
+
+/// Repeats the strum while charging. When the charge stops, the montage follows its normal section links.
+fn bass_hold(w: &mut World, f: FighterId) {
     use crate::fighter::anim::MontageSlot;
     crate::fighter::control::with_player(w, f, MontageSlot::Main, |p| {
         if p.m.sections.len() < 3 {
             return;
         }
         let idx = p.s.section_index_at(p.m, p.s.pos);
-        if end {
-            p.jump_to_section("End");
-        } else if p.m.sections[idx].name.eq_ignore_ascii_case("Loop") && p.s.pos > p.s.section_end(p.m, idx) - 0.08 {
+        if p.m.sections[idx].name.eq_ignore_ascii_case("Loop") && p.s.pos > p.s.section_end(p.m, idx) - 0.04 {
             p.jump_to_section("Loop");
         }
     });
@@ -199,60 +208,44 @@ fn bass_hold(w: &mut World, f: FighterId, end: bool) {
 
 fn bard_tick(w: &mut World, f: FighterId, buff: BuffRef) -> bool {
     let now = w.flow.tick;
-    let Some(&PerkExt::Bard { center, mut charged_at, ends_at }) = ext(w, buff) else { return false };
-    let pawn = w.fighter(f);
-    let alive = pawn.life.dead == 0.0;
-    if (charged_at..ends_at).contains(&now) && alive {
-        if (now - charged_at) % 18 == 0 {
-            w.events.push(Event::MoveFx { fighter: pawn.id, kind: MoveFxKind::MarcelineBardZone, x: center[0], y: center[1] });
+    let Some(&PerkExt::Bard { charged_at }) = ext(w, buff) else { return false };
+    let playing = playing_bass(w, f);
+    if w.fighter(f).life.dead != 0.0 || !w.fighter(f).controls.inp.special
+        || !playing || crate::fighter::in_hitstun(w, f)
+    {
+        if charged_at > 0 {
+            w.fighter_mut(f).controls.ui_state_ops.push(UiStateOp::Remove(CHARGE_GAUGE));
         }
+        set_ext(w, buff, PerkExt::Bard { charged_at: -1 });
         return false;
     }
-    if !alive || !pawn.controls.inp.special || !playing_bass(w, f) || crate::fighter::in_hitstun(w, f) {
-        if charged_at >= 0 {
-            w.fighter_mut(f).controls.ui_state_ops.push(UiStateOp::Remove(GAUGE));
-            bass_hold(w, f, true);
-        }
-        set_ext(w, buff, PerkExt::Bard { center, charged_at: -1, ends_at: -1 });
-        return false;
-    }
-    // The original Neutral Special montage supplies the strum. Holding through the charge lays the area at her feet.
-    if charged_at < 0 || ends_at > 0 {
-        charged_at = now.saturating_add(CHARGE_TICKS);
-        set_ext(w, buff, PerkExt::Bard { center, charged_at, ends_at: -1 });
-        gauge(w, f, CHARGE_TICKS);
+    if charged_at == 0 { return false; }
+    if charged_at < 0 {
+        set_ext(w, buff, PerkExt::Bard { charged_at: now.saturating_add(CHARGE_TICKS) });
+        charge_gauge(w, f, 0);
     } else if now < charged_at {
-        bass_hold(w, f, false);
+        charge_gauge(w, f, CHARGE_TICKS - (charged_at - now));
+        bass_hold(w, f);
     } else {
-        let center = [pawn.body.x, crate::fighter::actor_y(w, f)];
-        let fighter = pawn.id;
-        set_ext(w, buff, PerkExt::Bard { center, charged_at: now, ends_at: now.saturating_add(ZONE_TICKS) });
-        gauge(w, f, ZONE_TICKS);
-        bass_hold(w, f, true);
+        w.fighter_mut(f).controls.ui_state_ops.push(UiStateOp::Remove(CHARGE_GAUGE));
+        set_ext(w, buff, PerkExt::Bard { charged_at: 0 });
+        let until = now.saturating_add(BOOST_TICKS);
+        let team = w.fighter(f).team.team;
+        let ffa = w.setup.team_style == crate::setup::TeamStyle::FreeForAll;
+        let allies: Vec<_> = peers(w).iter().copied().filter(|&ally| {
+            let pawn = w.fighter(ally);
+            pawn.life.dead == 0.0 && (ally == f || (!ffa && pawn.team.team == team))
+        }).collect();
+        for ally in allies {
+            grant_bard_speed(w, ally, until);
+        }
         crate::fighter::match_side::sfx(w, f, Some(crate::name!("sfx_shared_combat_speed_buff_start")));
-        w.events.push(Event::MoveFx { fighter, kind: MoveFxKind::MarcelineBardZone, x: center[0], y: center[1] });
     }
     false
 }
 
 pub(crate) fn bard_speed(w: &World, f: FighterId) -> Real {
-    let pawn = w.fighter(f);
-    let y = crate::fighter::actor_y(w, f);
-    let now = w.flow.tick;
-    let in_zone = peers(w).iter().any(|&ally| {
-        let other = w.fighter(ally);
-        other.life.dead == 0.0 && (ally == f || (other.team.team == pawn.team.team
-            && w.setup.team_style != crate::setup::TeamStyle::FreeForAll))
-            && other.buffs.buffs.iter().any(|buff| match buff.ext {
-                BuffExt::Perk(PerkExt::Bard { center, charged_at, ends_at }) if (charged_at..ends_at).contains(&now) => {
-                    let x = pawn.body.x - center[0];
-                    let y = y - center[1];
-                    x*x + y*y <= ZONE_RADIUS*ZONE_RADIUS
-                }
-                _ => false,
-            })
-    });
-    if in_zone { 1.18 } else { 1.0 }
+    if w.flow.tick < w.fighter(f).controls.marceline_bard_speed_until.0 { 1.18 } else { 1.0 }
 }
 
 fn wind_begin(w: &mut World, _f: FighterId, buff: BuffRef, _from: Option<FighterId>, _duration: Option<Real>) {

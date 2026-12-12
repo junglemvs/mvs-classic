@@ -279,6 +279,18 @@ impl Mods {
         self.set_use(!self.list.use_mods);
     }
 
+    pub(crate) fn use_mods(&self) -> bool {
+        self.list.use_mods
+    }
+
+    pub(crate) fn gameplay_enabled(&self, file: &str) -> bool {
+        self.characters.iter().any(|row| row.file == file && row.on)
+    }
+
+    pub(crate) fn has_enabled_gameplay(&self) -> bool {
+        self.characters.iter().any(|row| row.on)
+    }
+
     pub fn toggle(&mut self, file: &str) {
         if let Some(key) = file.strip_prefix("character:") {
             let off = self.dir.join(format!("{key}.off"));

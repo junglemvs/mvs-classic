@@ -533,7 +533,6 @@ pub struct LifetimePause {
 pub enum ProjectileExt {
     #[default]
     Plain,
-    MarcelineTornado { owner: FighterId, flight: Real },
     // the fire wall
     FireWall(crate::actors::firewall::FireWall),
     // chars/morty
@@ -666,6 +665,8 @@ pub enum ProjectileExt {
     BatMobileCar(crate::items::car::BatMobileCar),
     /// SelfActivate_Meeseeks_Run_C.
     MeeseeksRun(crate::items::meeseeks::MeeseeksRun),
+    // (last, so the variants before it keep the numbers the state hash gives them)
+    MarcelineTornado { owner: FighterId, flight: Real },
 }
 
 static NO_PROPS: LazyLock<Props> = LazyLock::new(Props::new);

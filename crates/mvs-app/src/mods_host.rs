@@ -35,6 +35,7 @@ pub struct ModsHost {
     progress: String,
     reload_ready: bool,
     report_loaded: bool,
+    official_bridge: Option<PathBuf>,
 }
 
 impl ModsHost {
@@ -47,6 +48,7 @@ impl ModsHost {
             progress: String::new(),
             reload_ready: false,
             report_loaded: false,
+            official_bridge: official_bridge(),
         }
     }
 
@@ -119,22 +121,29 @@ impl ModsHost {
         data: &Path,
         settings: &Settings,
         store: Option<&Path>,
-    ) {
+    ) -> bool {
         let cmds = std::mem::take(&mut st.cmds);
         if cmds.is_empty() {
-            return;
+            return false;
         }
         let mut changed = false;
         for cmd in cmds {
             match cmd {
                 ModCmd::ToggleUse => {
+                    if self.official_bridge.is_some() && self.mods.use_mods() {
+                        return self.return_to_official(st, data, settings, store);
+                    }
                     self.mods.failed = None;
                     self.mods.toggle_use();
                     changed = true;
                 }
                 ModCmd::Toggle { file } => {
+                    let disabling_gameplay = self.official_bridge.is_some() && self.mods.gameplay_enabled(&file);
                     self.mods.failed = None;
                     self.mods.toggle(&file);
+                    if disabling_gameplay && !self.mods.has_enabled_gameplay() {
+                        return self.return_to_official(st, data, settings, store);
+                    }
                     changed = true;
                 }
                 ModCmd::Move { file, to } => {
@@ -178,6 +187,9 @@ impl ModsHost {
                     }
                 }
                 ModCmd::DisableAllAndApply => {
+                    if self.official_bridge.is_some() {
+                        return self.return_to_official(st, data, settings, store);
+                    }
                     self.mods.failed = None;
                     self.mods.set_use(false);
                     self.start_apply(data, settings, store);
@@ -188,6 +200,29 @@ impl ModsHost {
         if changed {
             let can_apply = self.can_apply(data, settings, store);
             self.push_state(st, store, can_apply);
+        }
+        false
+    }
+
+    fn return_to_official(
+        &mut self,
+        st: &mut ModsState,
+        data: &Path,
+        settings: &Settings,
+        store: Option<&Path>,
+    ) -> bool {
+        let Some(bridge) = &self.official_bridge else { return false };
+        if self.worker.is_some() {
+            return false;
+        }
+        match std::process::Command::new(bridge).arg("--return-from-mod").arg(std::process::id().to_string()).spawn() {
+            Ok(_) => true,
+            Err(e) => {
+                self.mods.failed = Some(format!("{} {e}", mvs_ui::menu::custom_text::MODS_STOCK_FAILED));
+                let can_apply = self.can_apply(data, settings, store);
+                self.push_state(st, store, can_apply);
+                false
+            }
         }
     }
 
@@ -294,9 +329,25 @@ impl ModsHost {
         let stale = self.is_stale(store);
         // `Mods::dirty()` stays false once we checked the store directly above.
         self.mods.answered(self.mods.changes());
-        let view = self.mods.view(stale, self.worker.is_some());
+        let mut view = self.mods.view(stale, self.worker.is_some());
+        if self.official_bridge.is_some() {
+            for row in view.rows.iter_mut().filter(|r| r.character && r.on) {
+                row.changes = mvs_ui::menu::custom_text::MODS_STOCK_HANDOFF.into();
+            }
+        }
         st.set_state(view, self.progress.clone(), can_apply);
     }
+}
+
+/// Only the runtime installed beside the add-on can hand off to stock play.
+pub(crate) fn official_bridge() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let folder = exe.parent()?;
+    if folder.file_name()? != "mod-runtime" {
+        return None;
+    }
+    let bridge = folder.parent()?.join("Play Online or Drop Mod.exe");
+    bridge.is_file().then_some(bridge)
 }
 
 /// Formats a worker progress event into one short status line.

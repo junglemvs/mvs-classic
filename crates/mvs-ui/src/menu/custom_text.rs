@@ -1156,6 +1156,9 @@ pub const MODS_ADD: &str = "ADD MOD";
 pub const MODS_OPEN_FOLDER: &str = "OPEN FOLDER";
 pub const MODS_ENABLE: &str = "ENABLE";
 pub const MODS_DISABLE: &str = "DISABLE";
+pub const MODS_STOCK_HANDOFF: &str =
+    "Disabling the last gameplay mod closes this playtest and opens official online play.";
+pub const MODS_STOCK_FAILED: &str = "Could not open official MVS Classic.";
 pub const MODS_MOVE_UP: &str = "MOVE UP";
 pub const MODS_MOVE_DOWN: &str = "MOVE DOWN";
 pub const MODS_APPLY: &str = "APPLY NOW";

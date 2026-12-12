@@ -93,13 +93,47 @@ fn marceline_signature_perks() {
     let base = max_walk(&bard, f);
     let ally_base = max_walk(&bard, ally);
     let enemy_base = max_walk(&bard, enemy);
+    let x = bard.fighter(f).body.x;
+    bard.fighter_mut(ally).body.x = x + 1100.0;
+    use mvs_sim::events::{Event, UiStateOp};
+    use mvs_sim::fighter::anim::{MontageSlot, instance_section};
+
     bard.step(&neutral);
     for _ in 0..15 { bard.step(&idle); }
-    assert_eq!(max_walk(&bard, f), base, "tapping does not create the area");
+    let (_, section) = instance_section(&bard, f, MontageSlot::Main).expect("tap keeps playing neutral special");
+    assert_eq!(bard.names.str(section), "Default", "tap plays the opening strum");
+    assert_eq!(max_walk(&bard, f), base, "tapping does not give the boost");
     for _ in 0..115 { bard.step(&idle); }
-    for _ in 0..75 { bard.step(&neutral); }
+    let mut timers = std::collections::BTreeSet::new();
+    let mut charge_progress = 0.0;
+    for tick in 0..96 {
+        bard.events.clear();
+        bard.step(&neutral);
+        if tick < 84 {
+            assert_eq!(max_walk(&bard, f), base);
+        }
+        for event in &bard.events {
+            if let Event::UiState { fighter, op: UiStateOp::Add(p) } = event {
+                match bard.names.str(p.id) {
+                    "MarcelineBardCharge" => {
+                        assert_eq!(p.display_type, 4, "charge uses the icon fill");
+                        assert!(p.current_value >= charge_progress);
+                        charge_progress = p.current_value;
+                    }
+                    "MarcelineBard" => {
+                        assert_eq!(p.timer, 8.0);
+                        assert_eq!(p.auto_remove_time, p.timer);
+                        timers.insert(*fighter);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(charge_progress > 80.0);
     assert!(max_walk(&bard, f) > base);
     assert!(max_walk(&bard, ally) > ally_base);
+    assert_eq!(timers, [bard.fighter(f).id, bard.fighter(ally).id].into());
     let x = bard.fighter(f).body.x;
     bard.fighter_mut(enemy).body.x = x + 30.0;
     assert_eq!(max_walk(&bard, enemy), enemy_base);
@@ -154,6 +188,46 @@ fn marceline_signature_perks() {
             matches!(p.ext, ProjectileExt::MarcelineTornado { .. })
         ), "aerial Side Special does not activate Zephyrus");
     }
+
+    let mut mash = ready("PERK_C031_PerkData_Empress");
+    let f = mash.players[0];
+    let side_montage = mash.names.get("Shaggy_Charge_Montage").unwrap();
+    mash.step(&side);
+    assert!(mvs_sim::fighter::anim::montages::montage_is_active(&mash, f, side_montage));
+    let next_side = mash.fighter(f).montages.marceline_ground_side_ready_at.0;
+    let dodge = InputState { dodge: true, ..NO_INPUT };
+    for _ in 0..62 { mash.step(&idle); }
+    mash.step(&[dodge, NO_INPUT, NO_INPUT]);
+    for frame in 0..110 {
+        mash.step(if frame % 2 == 0 { &idle } else { &side });
+        if mash.flow.tick < next_side {
+            assert_eq!(mash.fighter(f).montages.marceline_ground_side_ready_at.0, next_side,
+                "mashing and dodging cannot restart grounded Side Special during its lockout");
+        } else if mash.fighter(f).montages.marceline_ground_side_ready_at.0 > next_side {
+            break;
+        }
+    }
+    assert!(mash.fighter(f).montages.marceline_ground_side_ready_at.0 > next_side,
+        "grounded Side Special can start again after the lockout");
+
+    let mut projectile_only = ready("PERK_C031_PerkData_Empress");
+    let f = projectile_only.players[0];
+    let enemy = projectile_only.players[2];
+    let x = projectile_only.fighter(f).body.x;
+    projectile_only.fighter_mut(enemy).body.x = x + 525.0;
+    projectile_only.step(&side);
+    let jump = InputState { jump: true, ..NO_INPUT };
+    for frame in 0..110 {
+        projectile_only.step(&[if frame == 47 { jump } else { NO_INPUT }, NO_INPUT, NO_INPUT]);
+        if frame == 47 {
+            let attack = projectile_only.names.get("Shaggy_Charge_Montage").unwrap();
+            assert!(mvs_sim::fighter::anim::montages::montage_is_active(&projectile_only, f, attack),
+                "an early jump input cannot cancel grounded Side Special's extended recovery");
+        }
+        assert!(projectile_only.fighter(enemy).holds.hold.is_none(),
+            "the grounded projectile must not trigger a bite");
+    }
+    assert!(projectile_only.fighter(enemy).stats.damage > 0.0, "the projectile still hits");
 
     let mut vampire = ready("PERK_C031_PerkData_Empress");
     let f = vampire.players[0];

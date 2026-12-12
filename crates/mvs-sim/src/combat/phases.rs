@@ -408,7 +408,6 @@ fn run_projectile(w: &mut World, pr: ProjectileId, vic: FighterId, mid_frame: bo
     let pct = elem::charge_pct(w, a);
     let hit = hits::apply_projectile_hit(w, &d, vic, &p, &rows, at, None, &[], pct);
     if hit {
-        crate::combat::perks::lunge_shot_grab(w, pr, vic);
         projectile_hit_enemy(w, pr, vic, mid_frame);
     }
     if destroy && hit {

@@ -34,7 +34,6 @@ named_enum!(MoveFxKind, "move fx kind", [
     MoveFxKind::FastFall => "fastFall", MoveFxKind::WallOn => "wallOn", MoveFxKind::WallOff => "wallOff",
     MoveFxKind::MarcelineWindRight => "marcelineWindRight", MoveFxKind::MarcelineWindLeft => "marcelineWindLeft",
     MoveFxKind::MarcelineWindUp => "marcelineWindUp", MoveFxKind::MarcelineWindDown => "marcelineWindDown",
-    MoveFxKind::MarcelineBardZone => "marcelineBardZone",
         MoveFxKind::MarcelineSlam => "marcelineSlam",
     MoveFxKind::WallDisable => "wallDisable",
 ]);

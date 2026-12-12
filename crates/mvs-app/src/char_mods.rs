@@ -43,19 +43,49 @@ pub fn copy_dropped(data_dir: &Path, files: &[PathBuf]) -> Vec<String> {
         notes.push(format!("{}: {e}", dir.display()));
         return notes;
     }
+    let managed = crate::mods_host::official_bridge().is_some();
     for f in files {
         let Some(name) = f.file_name() else { continue };
         let to = dir.join(name);
-        if std::path::absolute(f).ok() == std::path::absolute(&to).ok() {
-            continue;
+        if std::path::absolute(f).ok() != std::path::absolute(&to).ok() {
+            match std::fs::copy(f, &to) {
+                Ok(_) => notes.push(format!("copied {} to {}", f.display(), to.display())),
+                Err(e) => {
+                    notes.push(format!("copy {} to {}: {e}", f.display(), to.display()));
+                    continue;
+                }
+            }
         }
-        notes.push(match std::fs::copy(f, &to) {
-            Ok(_) => format!("copied {} to {}", f.display(), to.display()),
-            Err(e) => format!("copy {} to {}: {e}", f.display(), to.display()),
-        });
+        if managed && let Some(key) = dropped_gameplay_key(&to) {
+            let marker = dir.join(format!("{key}.off"));
+            match std::fs::remove_file(&marker) {
+                Ok(()) => notes.push(format!("enabled {key} for the playtest")),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    notes.push(format!("enable {key}: {e}"));
+                }
+                Err(_) => {}
+            }
+        }
     }
     append_log(&dir, &notes);
     notes
+}
+
+/// An explicit drop can re-enable a gameplay bundle previously turned off in this playtest.
+fn dropped_gameplay_key(path: &Path) -> Option<String> {
+    if path.file_name()?.to_str()?.eq_ignore_ascii_case("Arya-Extra-Perks.mvsperks") {
+        return Some(mvs_store::ARYA_PERKS_KEY.into());
+    }
+    if !path.extension()?.eq_ignore_ascii_case("mvschar") {
+        return None;
+    }
+    let manifest = mvs_release::zip::entries(path).ok()?.into_iter().find(|entry| entry.name == "charmod.json")?;
+    let mut bytes = Vec::new();
+    mvs_release::zip::extract_entry(path, manifest.index, 64 * 1024, &mut bytes).ok()?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let key = json.get("key")?.as_str()?;
+    mvs_import::custom_chars::validate_key(key).ok()?;
+    Some(key.into())
 }
 
 fn stamp_of(p: &Path) -> Option<String> {

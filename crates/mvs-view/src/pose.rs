@@ -1797,10 +1797,19 @@ fn place_view(r: &mut Rec, clips: &mut Clips, w: &World, ghost: Ghost) {
         s.parts(&mut r.intro_vis);
     }
     let has = |set: &indexmap::IndexSet<Name>, t: &str| w.names.get(t).is_some_and(|n| set.contains(&n));
+    let idle_clip = w.names.str(fi.anim.anim);
+    let idle_bass = if matches!(idle_clip, "C031_Nav_IdleAlt_Enter" | "C031_Nav_IdleAlt") {
+        clips.get(idle_clip).and_then(|clip| {
+            crate::curves::clip_curve(clips, clip, "show_Bass", f64::from(fi.anim.anim_time))
+        })
+    } else {
+        None
+    };
     for (k, t) in r.skin.part_tags.iter().enumerate() {
         r.view.part_on[k] = match (kept.filter(|_| parts_only), t) {
             (Some(kept), Some(t)) => has(kept, t),
             (Some(_), None) => false,
+            (None, Some(t)) if t == "guitar" && idle_bass.is_some() => idle_bass.is_some_and(|value| value > 0.5),
             (None, Some(t)) => !has(&fi.pose.sub_hidden, t),
             // (a part the sim keeps no tag of: its skin's initial visibility, or the skin intro's state)
             (None, None) if si.is_some() && r.intro_vis[k] >= 0 => r.intro_vis[k] == 1,

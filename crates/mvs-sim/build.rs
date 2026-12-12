@@ -38,11 +38,24 @@ fn main() {
     let mut lits = BTreeSet::new();
     scan(&src, &mut lits);
     lits.remove("");
+    // The official game's literals keep the places they have there (a Name's number is in the state hash, so a
+    // peer on the official build must read the same numbers); this build's own literals follow in EXTRA, numbered
+    // from a high base, so they never move an official one or the names the data brings in.
+    let official = std::fs::read_to_string(Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir")).join("official_names.txt"))
+        .expect("official_names.txt is readable");
+    let official: Vec<&str> = official.lines().filter(|l| !l.is_empty()).collect();
+    println!("cargo:rerun-if-changed=official_names.txt");
     let mut code = String::from(
-        "/// The code's name literals (`name!`), sorted; interned after `\"\"`, so entry `i` is `Name(i + 1)`.\n",
+        "/// The official game's name literals, in its order; interned after `\"\"`, so entry `i` is `Name(i + 1)`.\n",
     );
     code.push_str("pub(crate) const CODE: &[&str] = &[\n");
-    for l in &lits {
+    for l in &official {
+        writeln!(code, "    {l:?},").expect("a String takes writes");
+    }
+    code.push_str("];\n");
+    code.push_str("/// This build's own literals (not in the official game's), `Name(EXTRA_BASE + i)`.\n");
+    code.push_str("pub(crate) const EXTRA: &[&str] = &[\n");
+    for l in lits.iter().filter(|l| !official.contains(&l.as_str())) {
         writeln!(code, "    {l:?},").expect("a String takes writes");
     }
     code.push_str("];\n");

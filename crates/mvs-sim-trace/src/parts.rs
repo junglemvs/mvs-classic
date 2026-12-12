@@ -1259,9 +1259,7 @@ fn perk_put(p: &PerkExt, x: &Wx) -> Value {
             obj(vec![("victim", v(victim)), ("throwAt", v(throw_at)), ("lifestealUntil", v(lifesteal_until)), ("readyAt", v(ready_at))])
         }
         PerkExt::WindCooldown { ready_at } => obj(vec![("readyAt", v(ready_at))]),
-        PerkExt::Bard { center, charged_at, ends_at } => {
-            obj(vec![("center", v(center)), ("chargedAt", v(charged_at)), ("endsAt", v(ends_at))])
-        }
+        PerkExt::Bard { charged_at } => obj(vec![("chargedAt", v(charged_at))]),
     }
 }
 
@@ -1337,11 +1335,9 @@ fn perk_load(p: &mut PerkExt, o: &Obj, l: &mut Lx) {
             ext_key(o, "readyAt", ready_at, l);
             &["readyAt"]
         }
-        PerkExt::Bard { center, charged_at, ends_at } => {
-            ext_key(o, "center", center, l);
+        PerkExt::Bard { charged_at } => {
             ext_key(o, "chargedAt", charged_at, l);
-            ext_key(o, "endsAt", ends_at, l);
-            &["center", "chargedAt", "endsAt"]
+            &["chargedAt"]
         }
     };
     check_keys(o, keys, l);

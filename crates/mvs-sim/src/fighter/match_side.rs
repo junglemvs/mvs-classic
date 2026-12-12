@@ -169,6 +169,7 @@ pub struct Vo {
     /// SetHelpVOTags' RetriggerableDelay(1.0) @2347 -> @186: its TimeRemaining (float seconds), 0 or less none.
     pub vo_friend_delay: Real,
     /// A mod's spaced lines (alias "marcy_*"): the clock time before which none is said.
+    #[state(skip)] // not hashed or rolled back: a spoken line's spacing is no part of the match state
     pub vo_gap_until: Real,
 }
 
@@ -1749,7 +1750,7 @@ pub fn move_fx(w: &mut World, f: FighterId, kind: MoveFxKind) {
             surface_sfx(w, f, slide, y, true, Some(key), None);
             surface_sfx(w, f, attach, y, true, None, None);
         }
-        MoveFxKind::MarcelineWindRight | MoveFxKind::MarcelineWindLeft | MoveFxKind::MarcelineWindUp | MoveFxKind::MarcelineWindDown | MoveFxKind::MarcelineBardZone | MoveFxKind::MarcelineSlam => {},
+        MoveFxKind::MarcelineWindRight | MoveFxKind::MarcelineWindLeft | MoveFxKind::MarcelineWindUp | MoveFxKind::MarcelineWindDown | MoveFxKind::MarcelineSlam => {},
         MoveFxKind::WallOff => {
             let exit = sfx_of(w, &d.wall_exit);
             sound_stop(w, f, key, C::WALL_SLIDE_STOP_FADE);

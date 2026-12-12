@@ -17,7 +17,6 @@ pub mod reach;
 
 pub use conds::has_debuff;
 pub use marceline::lifesteal_active;
-pub(crate) use marceline::lunge_shot_grab;
 pub use hooks::{PerkDealer, armor_pack, check_for_blast_box_bounce, projectile_dealer};
 pub(crate) use marceline::{allow_tornado, bard_speed, lifesteal, side_special_grab, throw_grabbed, tornado_construct, tornado_step};
 
@@ -100,11 +99,7 @@ pub enum PerkExt {
         ready_at: i32,
     },
     WindCooldown { ready_at: i32 },
-    Bard {
-        center: [Real; 2],
-        charged_at: i32,
-        ends_at: i32,
-    },
+    Bard { charged_at: i32 },
 }
 
 impl PerkExt {
@@ -125,7 +120,7 @@ impl PerkExt {
             C::BuffProjectileApplyBuffAfterGrounded => PerkExt::Grounded { left: 0.0, charged: false },
             C::MarcelineEmpress => PerkExt::Empress { victim: None, throw_at: -1, lifesteal_until: -1, ready_at: -1 },
             C::MarcelineWindTunnels => PerkExt::WindCooldown { ready_at: -1 },
-            C::MarcelineBard => PerkExt::Bard { center: [0.0; 2], charged_at: -1, ends_at: -1 },
+            C::MarcelineBard => PerkExt::Bard { charged_at: -1 },
             _ => return None,
         })
     }

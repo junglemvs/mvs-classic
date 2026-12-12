@@ -873,8 +873,10 @@ impl MenuHost {
             }
         }
         // (the port's own) the in-game Mods screen's commands
-        if matches!(go, Go::Stay) {
-            mods.serve_cmds(&mut self.screen.view.session.mods, window, data, settings, store_dir.as_deref());
+        if matches!(go, Go::Stay)
+            && mods.serve_cmds(&mut self.screen.view.session.mods, window, data, settings, store_dir.as_deref())
+        {
+            return Ok(Go::Quit);
         }
         if let Some(h) = online.as_ref() {
             // (a main menu that stays: the one a party's member follows its leader's queue from)
