@@ -23,6 +23,7 @@ pub enum OptionWire {
     Bool(bool),
     Number(u32),
     Wheel(crate::lobby_rules::WheelOptions),
+    Dodge(crate::lobby_rules::DodgeOptions),
 }
 
 /// What a game sends the host core.
@@ -71,6 +72,9 @@ pub enum ClientMessage {
     LobbyJoinPlayers,
     #[serde(rename = "lobby.setReady")]
     LobbySetReady { on: bool },
+    /// (the port's own) The Winner Stays On rule: the sender steps out of the line (`on`, it only watches) or back in.
+    #[serde(rename = "lobby.sitOut")]
+    LobbySitOut { on: bool },
     #[serde(rename = "lobby.setTeamStyle")]
     LobbySetTeamStyle { style: LobbyStyle },
     #[serde(rename = "lobby.setMatchDuration")]

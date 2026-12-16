@@ -7,7 +7,9 @@ use crate::flood::{FloodStyle, look_source as flood};
 use crate::menuscene::holiday;
 use crate::post::skip::src;
 use crate::weather::WeatherKind;
-use crate::{capture, decor, hole, lava, lighting, post, scenery, stage_look, translucency, wind, winter};
+use crate::{
+    blackout, capture, card, decor, hole, lava, lighting, post, scenery, stage_look, translucency, wind, winter,
+};
 
 /// One compiled shader: its blob's name (`<module>.<const>.<entry>.<target>`), the source, entry and target it is
 /// compiled with, and the committed blob.
@@ -97,6 +99,9 @@ pub(crate) fn shaders() -> Vec<Shader> {
         shader!(hole, SOURCE, "ShapeVS", "vs_5_0", hole::look_source()),
         shader!(hole, SOURCE, "ScreenVS", "vs_5_0", hole::look_source()),
         shader!(hole, SOURCE, "Lens", "ps_5_0", hole::look_source()),
+        shader!(blackout, SOURCE, "ShapeVS", "vs_5_0", blackout::look_source()),
+        shader!(blackout, SOURCE, "ScreenVS", "vs_5_0", blackout::look_source()),
+        shader!(blackout, SOURCE, "Blackout", "ps_5_0", blackout::look_source()),
         shader!(flood, TROPICAL, "ShapeVS", "vs_5_0", flood(FloodStyle::Tropical)),
         shader!(flood, TROPICAL, "ScreenVS", "vs_5_0", flood(FloodStyle::Tropical)),
         shader!(flood, TROPICAL, "Water", "ps_5_0", flood(FloodStyle::Tropical)),
@@ -109,6 +114,9 @@ pub(crate) fn shaders() -> Vec<Shader> {
         shader!(flood, ICE, "ScreenVS", "vs_5_0", flood(FloodStyle::Ice)),
         shader!(flood, ICE, "Ice", "ps_5_0", flood(FloodStyle::Ice)),
         // (a custom stage's own shapes and snow: a shape per entry of mvs_stage::LOOK_ENTRIES)
+        shader!(card, SOURCE, "ShapeVS", "vs_5_0", card::look_source()),
+        shader!(card, SOURCE, "ScreenVS", "vs_5_0", card::look_source()),
+        shader!(card, SOURCE, "LookShape0", "ps_5_0", card::look_source()),
         shader!(decor, SOURCE, "ShapeVS", "vs_5_0", decor::look_source()),
         shader!(decor, SOURCE, "ScreenVS", "vs_5_0", decor::look_source()),
         shader!(decor, SOURCE, "LookShape0", "ps_5_0", decor::look_source()),
@@ -178,11 +186,13 @@ mod look_tests {
     #[test]
     fn every_look_entry_is_listed() {
         let snow = |indoor| crate::weather::form(crate::weather::WeatherKind::Snow, indoor).expect("written");
-        let looks: [(LookFile, String); 12] = [
+        let looks: [(LookFile, String); 14] = [
             (crate::lava::look_file(), crate::lava::look_source()),
             (crate::wind::look_file(), crate::wind::look_source()),
             (crate::menuscene::holiday::look_file(), crate::menuscene::holiday::look_source()),
             (crate::hole::look_file(), crate::hole::look_source()),
+            (crate::card::look_file(), crate::card::look_source()),
+            (crate::blackout::look_file(), crate::blackout::look_source()),
             (crate::flood::look_file(FloodStyle::Tropical), crate::flood::look_source(FloodStyle::Tropical)),
             (crate::flood::look_file(FloodStyle::Storm), crate::flood::look_source(FloodStyle::Storm)),
             (crate::flood::look_file(FloodStyle::Ice), crate::flood::look_source(FloodStyle::Ice)),

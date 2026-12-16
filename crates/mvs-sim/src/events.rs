@@ -65,6 +65,8 @@ pub enum PopKind {
     Transferred,
     /// (the port's own) The Chaos Wheel's Hot Potato over its holder (`world::wheel_events`).
     HotPotato,
+    /// (the port's own) PARRIED over a parrier, in its DODGED's place (`combat::parry`).
+    Parried,
 }
 
 /// `popText`'s `params`: a notify's own, or the few a caller builds.
@@ -429,10 +431,19 @@ pub enum Event {
     EvadeFx {
         fighter: Fid,
     },
+    /// BaseFighter EvadeTimeFX: PS_Evade on the capsule for the evade's invulnerable time `time` (s).
+    EvadeTimeFx {
+        fighter: Fid,
+        time: Real,
+    },
     ReflectFx {
         actor: i32,
         item: bool,
         owner: Fid,
+    },
+    /// (the port's own) A parry's flash on the parrier (`combat::parry`).
+    ParryFx {
+        fighter: Fid,
     },
     PopText {
         fighter: Fid,
@@ -701,7 +712,9 @@ impl Event {
             Event::AryaKnife { .. } => "aryaKnife",
             Event::MatScalar { .. } => "matScalar",
             Event::EvadeFx { .. } => "evadeFx",
+            Event::EvadeTimeFx { .. } => "evadeTimeFx",
             Event::ReflectFx { .. } => "reflectFx",
+            Event::ParryFx { .. } => "parryFx",
             Event::PopText { .. } => "popText",
             Event::ItemUiCreate { .. } => "itemUiCreate",
             Event::ItemUi { .. } => "itemUi",

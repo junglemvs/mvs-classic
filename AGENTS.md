@@ -7,6 +7,23 @@ beta, the renderer on Direct3D 11, the UI, audio and the online code. `crates/RE
 
 These rules hold for anyone changing the code, by hand or with an agent.
 
+## Finding your way
+- One command runs the developer's jobs, with the arguments each needs: `cargo dev` lists them. `cargo dev doctor`
+  says what the machine has and what to run next; `cargo dev check -p <crate>` is the format check and Clippy as CI
+  runs them; `cargo dev test -p <crate>` runs the tests and says how many passed without checking anything, for
+  lack of the dev store or a recording; `cargo dev trace` compares the sim with your recorded baseline.
+- Every crate has a README with a map of its files, the path a change takes through them ("To add a ...") and its
+  traps. Read the one of the crate you change before you search its code.
+- Every program answers `--help`.
+- What is already decoded of the engine and of the game's native code is in `docs/engine-facts/`, one file a
+  section: look a rule up there before you derive it again, and add a row for a new one.
+- The beta's own behaviour is read from your copy of it: `tools/analysis/README.md` is how a package becomes
+  readable pseudo-code.
+- For a coding agent that takes agent definitions (`.claude/agents/`): `decode` reads the build, `port` makes one
+  change and proves it, `review` reads a diff. Each is these rules cut to one job.
+- A file too long to read whole (a few are over 2,000 lines) is cut along its parts: `foo.rs` beside a `foo/`
+  folder holds the shared types, and each part's first line says what it is.
+
 ## What the game is
 - The beta's files and observable behaviour define the fighters and how a match plays: the roster, each character's
   attacks, movement and feel, the mechanics, balance and stages, and the visuals and UI the port has from the build.

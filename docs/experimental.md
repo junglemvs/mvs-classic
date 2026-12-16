@@ -6,9 +6,12 @@ EXPERIMENTAL button (in the place of the beta's Reset To Defaults) opens them. E
 (online the host core keeps it). A lobby kept across its matches keeps its options. The page's rows are
 `experimental_page` in `mvs-ui` `menu/widgets/custom_settings.rs`; their words are in `menu/custom_text.rs`.
 
-The Lab has the same page with the Mutators row alone: its EXPERIMENTAL button under Move List in the
-pause menu (`lab_experimental_page`, `mvs-ui` `menu/screens/lab.rs`). The Lab's config holds the set
-(`LabConfig::mutators`); a change restarts the match at the unpause, as another roster does.
+The page is one list that scrolls, its rows under the headers of their groups: Match (Teams, Winner Stays On, Stock Mode, KO Cam,
+Play of the Match, Friendly Fire),
+Defense (Parry and the dodge rows), Mutators (the checklist) and Chaos Wheel (its rows; all but its On / Off are
+hidden while it is off). The Lab has the same page without Match: its EXPERIMENTAL button under Move List in the
+pause menu (`lab_experimental_page`, `mvs-ui` `menu/screens/lab.rs`). The Lab's config holds them
+(`LabConfig::parry`, `dodge`, `mutators`, `wheel`); a change restarts the match at the unpause, as another roster does.
 
 None of them changes a fighter's moves or feel (`AGENTS.md` "What the game is").
 
@@ -67,6 +70,52 @@ team style and with Stock Mode.
   ally gauntlet, whose first hit of a life froze) and Air Show (Extra Air Special: air specials never run out in
   the air; the build's gave one more).
 
+## Parry (`parry`)
+
+The 2024 relaunch's parry on the beta's neutral dodge (a dodge with no direction, on the ground or in the air),
+on all match. The match set-up carries it as `parry: true` (left out when off; PROTOCOL 37); the sim's part is
+`mvs-sim` `combat/parry.rs`.
+
+- A hit dodged in ticks 3 to 8 of that dodge (the relaunch's ParryFrameWindow) is parried: the parrier freezes
+  0.2 s, gets two dodges of meter back, stays invulnerable 10 ticks past the freeze and is free to act 6 ticks
+  past it.
+- A fighter's own melee hit parried freezes the attacker too, then stuns it 0.55 to 1.7 s (longer for a harder
+  hit and for a more damaged attacker, the relaunch's numbers) and, once its freeze is over, pops it up the way
+  the parrier faces by a hit of no damage. An enemy's hit on the attacker during the freeze calls the stun and the
+  pop off. A fighter's hit of another kind (a damage over time, Gizmo's car, a burst or a bomb it sets off) and any
+  hit on or of a minion are plain dodges. A KO or a Lab reset ends a parry. Where the port and the relaunch
+  differ is in the fidelity ledger's "Parry" rows.
+- A projectile or an item parried is sent back toward its thrower's side by the beta's own reflect (the one a
+  reflect attack uses: the parrier's now, with its speed, aim and the class's own reflect), when the beta lets a
+  fighter reflect it; it stuns no one. One the beta does not let a fighter reflect (Garnet's gauntlets, a lasso, a
+  beam, an explosion, a buff's box) is a plain dodge, DODGED and no parry.
+- The beta has no parry animation, spark or sound: the parrier keeps its dodge pose and shows PARRIED! where DODGED!
+  would be, with the beta's reflect spark (PS_Reflect) and reflect sound; the attacker takes the beta's hit effects
+  and the beta's stun bar (UI_IGv3_Struggle, no input prompt) over its stun. Bots do not parry on purpose.
+
+## Dodges (`dodge`)
+
+Dodge Meter: Beta (the beta's meter) or Custom, which shows four rows of its own; one lobby option
+(`lobby_rules::DodgeOptions`). Set back to Beta, the lobby keeps the rows' choices for the next time. The match
+set-up carries the rules in play as `dodge: { on, count, recharge, onHits, steady }`, left out at the beta's
+(PROTOCOL 38); the sim's part is
+`mvs-sim` `world/own_rules.rs` (`dodge_cost` and its neighbours) and the evade meter in `fighter/control.rs`.
+
+- **Dodges**: the dodges a full meter holds: 4, 6, 8, 12 (the beta's, 8.3 of the meter's 100 a dodge), 16, 24 or
+  Unlimited. Another count changes the share a dodge spends and a refill gives back; as in the beta, the dodge
+  that empties the meter is followed by one more with almost no invulnerability. Unlimited spends none, every
+  dodge with its whole invulnerability; the air dodges between landings stay the beta's two.
+- **Recharge Speed**: the wait between refills over time, a dodge each: None, Slow (1.5 times the fighter's own
+  wait), Normal (the beta's: 9 s for most fighters, quicker while crouching), Fast (half) or Very Fast (a quarter).
+- **Recharge on Hits**: each hit gives the fighter hit and the one that dealt it half a dodge back (the 2024
+  relaunch's rule), on top of the beta's own refund to a fighter hit while it dodges.
+- **Invulnerability**: Fades (the beta's: a dodge's invulnerability shrinks as the meter empties) or Steady
+  (whole for every dodge the meter has room for, at least half a dodge; none past it, so a full meter holds
+  exactly its count).
+
+Parry's refund of two dodges is two of the set count's. Dodge Frenzy, a Chaos Wheel rule, still spends no meter
+while it is on.
+
 ## Chaos Wheel (`wheel`)
 
 One mutator at a time for every fighter, changed every window (20 seconds by default): the match starts plain,
@@ -85,7 +134,7 @@ builds the rule itself, as it builds a queue match's tables).
 - The pool (`mvs-mutators`, each with its tier): Mild (sky blue): Giant, Miniature, Low Gravity, Air Show,
   Shields Up, Moon Jump, Heavyweight, Vampire, Black Hole; Wild (violet): Big Head, Unlimited Jumps, Ability Frenzy, Heavy
   Hitters, Double Damage, Ice Charge, Freeze Touch, Random Items, Grow, Featherweight, Dodge Frenzy, Projectile
-  Party, Rising Lava, Ghosts, Ice Rink, Wind; Chaos (hot orange): Sudden Death (Instant Kill), Shrinking Arena (Final Point
+  Party, Rising Lava, Ghosts, Ice Rink, Wind, Blackout; Chaos (hot orange): Sudden Death (Instant Kill), Shrinking Arena (Final Point
   Shrink), Bomb Rain, and the events Damage Swap, Shuffle, Fresh Start, Underdog, Hot Potato, Body Swap. The reel and the card show a mutator in its tier's colour. Not on the wheel: Silly (a
   whole-match rule).
 - On the wheel, two of the build's mutators end with their window: Sudden Death's 200 damage is taken back off a
@@ -118,7 +167,15 @@ builds the rule itself, as it builds a queue match's tables).
   storm sea with rain, lightning and a waterfall's roar, drawn by the looks approved in `tools/looks/flood-tropical`
   and `tools/looks/flood-storm`; ticked in the Mutators row it is up 20 seconds of every 30). Bomb Rain (dynamite and mines) and Projectile Party (thrown items) run the
   item spawner as Random Items' window does, with that share of its list and one item every 2 seconds; they are
-  the wheel's only, and never on at once with Random Items or each other.
+  the wheel's only, and never on at once with Random Items or each other. Blackout (the wheel's only, a picture
+  alone: no fighter plays differently) darkens the whole picture to black over 0.4 seconds at its window's start,
+  but for a soft-edged pool of light about 190 units round each fighter in play (larger on a taller one, a Giant
+  or the Iron Giant), and lifts over the window's last 0.4 seconds; the decorations, their bulbs, the weather,
+  effects, items and projectiles are seen only inside a pool, and the HUD, the name tags and the wheel's card stay.
+  A rung-out fighter, one Ghosts hides from the screen, and the minions and spawned actors (Jerry, Bugs' safe, the
+  Meeseeks) have no pool of their own; a fighter off the screen keeps its pool where it stands. Drawn by the look
+  in `tools/looks/blackout`, off the match's ticks, so the KO cam, the play of the match, replays and
+  spectators show it as the players saw it.
 - The wheel's events (`mvs-sim` `world/wheel_events.rs`, the wheel's only) act at a window's start, some also at
   its end: Damage Swap (the live player with the most damage and the one with the least trade it), Shuffle (every
   live player moved to another's place, its motion stopped), Fresh Start (every damage halved), Underdog (the
@@ -143,11 +200,10 @@ builds the rule itself, as it builds a queue match's tables).
 - A cooldown multiplier's end (Ability Frenzy, Big Head) multiplies each cooldown's length by new / old, as the
   build's buffs end: some lengths come back one float step off (14 seconds as 14.000001).
 - The rule's saved state is by player slot: a mode with more pawns than players (Waves) does not take it.
-- Settings: the lobby's CHAOS WHEEL button (beside EXPERIMENTAL) opens the wheel's page
-  (`custom_settings::wheel_page`): Chaos Wheel Off / On; Time per Change 10, 15, 20, 30, 45 or 60 seconds;
-  Warning 3 or 5 seconds; Chaos Events Off / Rare / Normal / Often; Two at Once; and Mutators, a checklist of
-  every mutator with its tier and three quick picks (All, Mild Only, No Chaos). The Lab's Experimental Settings
-  page has the same rows under its Mutators row; a change restarts the Lab's match at the unpause. The option's
+- Settings: the Chaos Wheel group of the Experimental page (`custom_settings::wheel_rows`): Chaos Wheel Off / On; Time per Change 10, 15, 20, 30, 45 or 60 seconds;
+  Warning 3 or 5 seconds; Chaos Events Off / Rare / Normal / Often; Two at Once; and
+  Pool, a checklist of every mutator with its tier and three quick picks (All, Mild Only, No Chaos). The Lab's
+  Experimental page has the same rows; a change restarts the Lab's match at the unpause. The option's
   value is `lobby_rules::WheelOptions` (`on`, `seconds`, `warn`, `chaos` 0-3, `two`, `off`: a bit per
   mutator left out of the pool); the host refuses a value off the lists or an empty pool, and the default is
   left off the wire (PROTOCOL 30). Offline the menus fill the set-up from the lobby's options; online the host
@@ -170,7 +226,8 @@ builds the rule itself, as it builds a queue match's tables).
 
 The ring-out that wins the match is shown again in slow motion from a closer camera before the results.
 `MatchStart.highlights.ko_cam` carries it (offline the menus fill it from the lobby's options; online the host core's
-`match.start` carries the lobby's `highlights` to every player and spectator, a queue match's none); the code is
+`match.start` carries the lobby's `highlights` to every player and spectator, and a queue match's KO cam, on
+every game of its set); the code is
 `mvs-app` `highlight/` (`keep.rs`, `show.rs`, `net.rs`), the camera `mvs-view` `director.rs`.
 
 - The match keeps a copy of its World and bots once a second (the last six), and its inputs in the replay
@@ -212,3 +269,61 @@ kept as the KO cam is (`highlights.play`); the pick is `mvs-app` `highlight/pick
 
 A kept match's Expert bots keep each decision as sent to a worker (`BtBot::set_keepable`), so a copy never waits
 for one.
+
+## Teams (`teams`)
+
+A Versus lobby of 2, 3 or 4 teams (`LobbyOptions::teams`, `TEAM_COUNTS`; the lobby's lists, `LobbyRules::teams`,
+number that many). The code is `mvs-protocol` `lobby_rules.rs` (`set_team_count`, `match_setup`) and `mvs-ui`
+`menu/widgets/custom_game.rs` (`add_team_columns`: the third and fourth columns, made like the second's).
+
+- Up to 4 players a team and 8 in all, any split; every team needs one player to start. A joiner goes to the
+  smallest team; a row's switch moves it to the next team with room (the last's to the first). At four teams the
+  rows' portraits are narrower, so the names stay readable.
+- Fewer teams: each member of a removed team goes to the smallest team with room, else a human to the spectators,
+  else a bot is dropped. More teams: the new ones start empty.
+- A match of 3 or 4 teams goes out as a 2v2 (team style 2) with `teams: 3` or `4` in the set-up and every
+  player's team named, its order round the columns (the first of each team, then the second). A 2-team lobby's
+  set-up is as before.
+- Maps: a 3 or 4 team lobby picks from the maps of the Teams rotation (the 2v2 shape's), and with more than four
+  players only from stages that hold a big match, as a big 2v2 does.
+- Free For All keeps its own column; the count only shapes a Versus lobby.
+- Off while Winner Stays On is on (the rule needs 2 teams).
+
+## Winner Stays On (`rotation`)
+
+A 1v1 of humans with a line behind it: the winner stays, the loser goes to the back of the line, the first in line
+takes the seat. The host core runs it (`mvs-host` `lobby.rs` `rotation_over`, `rotation_try`); the lobby's
+part is `mvs-protocol` `lobby_rules.rs` (`rotate`, `sit_out`). Online only: a local lobby has one human.
+
+- On only with 2 teams of one human each, no bot, and at least one more member in the line (3 in all). The line
+  is the spectators, in order (up to 4). While on, a joiner goes to the line and the leader cannot add bots or
+  change the team style or count.
+- After each match: the loser to the back, the first in line to the seat, then a stop of 10 s (`HostTimes::rotation_ms`)
+  naming the next pair over the Start button with its count. Then the next pre-match opens by itself on the last
+  start's maps, with no vote and no ready-up, once both seated players are back on the lobby screen.
+- The results screen of a rotation's match names the next game for every player and watcher once the stat sheets
+  show: the pair on their teams' bars with the beta's VS between them, under "Next Game", and the line behind them
+  (`mvs-ui` `menu/screens/results_next.rs`, from the lobby's stop). It follows a change in the stop and goes away
+  when the rotation ends.
+- A draw, or a match with no agreed result (a desync included), keeps both seats. A player who leaves while the
+  match is played (a leave, a lost link) loses it (both, when both leave); a game back on the lobby screen after
+  its match is not a leaver.
+- A seat that changes in the stop (a kick, a leave, a step out) takes the next in line and the stop names the new
+  pair; one that changes past the stop starts the next game at once.
+- The row is offered online only. Turned on where it does not hold, it stays off and a notice says what it needs.
+- A public lobby under the rule lists the rotation's places (two seats and the line of 4): a joiner takes a place
+  in the line.
+- Any member in the line can step out (SIT OUT) and back in (JOIN THE LINE); one sitting out is skipped. A seated
+  player may step out between games only, going to the line's end.
+- The rule ends when fewer than 3 are in it, when the leader turns it off (also during the stop), or when the
+  next start fails (no map, a blocker, no room for a match on the core). The rematch vote is off while it is on.
+
+## Friendly Fire (`friendlyFire`)
+
+The switch sets `friendly_fire` in the match set-up (`mvs-protocol` `setup.rs`), and the sim runs the build's own
+unused switch, `PandaGameMode.FriendlyFire`, as it would behave on every fighter (`mvs-sim` `combat/phases.rs`
+`can_be_hit_by`): a team-mate's melee, projectile or spawned hit deals damage and knockback as an opponent's
+would. Ally buffs still apply; the hitter is no recorded attacker, so it gets no ring-out or assist credit, and
+there is no clank. What answers a hit on an enemy answers a team-mate's too, as the build's order has it: fire and
+ice attacks burn and freeze him, perks that act on a hit act, and Superman's and Black Adam's grabs take him. A fighter's own projectiles and spawned boxes never hit him. Off, team-mates cannot hit each
+other, as in the beta.

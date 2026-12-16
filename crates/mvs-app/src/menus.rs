@@ -332,6 +332,11 @@ pub fn menu_run<'a>(
 }
 
 impl MenuHost {
+    /// Whether the PreMatch level runs (a script's `win` gate does not count its frames: `ScriptPlayer::frame_passed`).
+    pub fn in_pre_match(&self) -> bool {
+        matches!(self.level, Level::PreMatch(_))
+    }
+
     /// The title screen (UI_Welcome's level).
     pub fn title(shell: &mut Shell) -> Result<MenuHost> {
         let view = menu_view(shell)?;
@@ -1371,6 +1376,65 @@ fn run_do(
             cx.visit::<mvs_ui::menu::widgets::custom_game::CustomGame, _>(m, |g, _| g.script_spectators(&names));
         }),
         "spectatePreMatch" => screen.with_cx(run, |cx| script_spectate_pre_match(cx, frame)),
+        // `lobbyOption` (args [key, value]: "teams" with a count, "rotation" or "friendlyFire" with a bool, "duration"
+        // with the match's seconds) is the port's own: a test run's change of a lobby option, online ones included
+        "lobbyOption" => screen.with_cx(run, |cx| {
+            use mvs_protocol::lobby_rules::{OptionKey, OptionValue};
+            let Some(m) = cx.view.manager.get_modal("customGame") else {
+                eprintln!("mvs: script: frame {frame}: do {what} -> no customGame");
+                return;
+            };
+            let value = args.get(1);
+            if args.get(0).and_then(serde_json::Value::as_str) == Some("duration") {
+                let sec = value.and_then(serde_json::Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(60);
+                cx.visit::<mvs_ui::menu::widgets::custom_game::CustomGame, _>(m, |g, _| g.script_duration(sec));
+                return;
+            }
+            let set = match args.get(0).and_then(serde_json::Value::as_str) {
+                Some("teams") => value
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|n| u8::try_from(n).ok())
+                    .map(|n| (OptionKey::Teams, OptionValue::Count(n))),
+                Some("rotation") => {
+                    value.and_then(serde_json::Value::as_bool).map(|b| (OptionKey::Rotation, OptionValue::Bool(b)))
+                }
+                Some("friendlyFire") => {
+                    value.and_then(serde_json::Value::as_bool).map(|b| (OptionKey::FriendlyFire, OptionValue::Bool(b)))
+                }
+                _ => None,
+            };
+            let Some((key, value)) = set else {
+                eprintln!("mvs: script: frame {frame}: do {what} -> not an option this action sets: {args}");
+                return;
+            };
+            cx.visit::<mvs_ui::menu::widgets::custom_game::CustomGame, _>(m, |g, _| g.script_option(key, value));
+        }),
+        // `lobbyTeams` (args [teams, bots, ring-outs to win]) and `rotationStop` (args [names]) are the port's own: pictures of a
+        // local lobby of three or four teams, and of Winner Stays On's stop, which a local lobby never reaches
+        "lobbyTeams" | "rotationStop" => screen.with_cx(run, |cx| {
+            let Some(m) = cx.view.manager.get_modal("customGame") else {
+                eprintln!("mvs: script: frame {frame}: do {what} -> no customGame");
+                return;
+            };
+            let fighters: Vec<String> = cx.view.fighters().keys().cloned().collect();
+            let n = |i: usize| args.get(i).and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let names: Vec<String> = args
+                .as_array()
+                .map_or_else(Vec::new, |a| a.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect());
+            cx.visit::<mvs_ui::menu::widgets::custom_game::CustomGame, _>(m, |g, _| {
+                if what == "lobbyTeams" {
+                    let ring_outs = args.get(2).and_then(serde_json::Value::as_u64).and_then(|r| u32::try_from(r).ok());
+                    g.script_teams(
+                        u8::try_from(n(0)).unwrap_or(2),
+                        usize::try_from(n(1)).unwrap_or(0),
+                        &fighters,
+                        ring_outs,
+                    );
+                } else {
+                    g.script_rotation(&names);
+                }
+            });
+        }),
         "widgets" => {
             let tape = screen.view.tape_frame(frame);
             let want = s(0);

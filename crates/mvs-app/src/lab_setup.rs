@@ -347,7 +347,15 @@ pub fn lab_setup(i: &mut LabInputs<'_>, c: &LabConfig, rolled: &LabRoll) -> Matc
         with_cosmetics(p, taunts, &ring_out, &banner);
     }
     let wheel = mvs_protocol::lobby_rules::wheel_rule(c.wheel).as_ref().map(mvs_ui::menu::lobby::sim_wheel);
-    MatchSetup { team_style, players, mutators: c.mutators.names(), wheel, ..MatchSetup::default() }
+    MatchSetup {
+        team_style,
+        players,
+        mutators: c.mutators.names(),
+        wheel,
+        parry: c.parry,
+        dodge: mvs_ui::menu::lobby::sim_dodge(c.dodge),
+        ..MatchSetup::default()
+    }
 }
 
 /// The config's random fighters rolled: a Random slot of an occupied account takes a random
@@ -412,6 +420,13 @@ pub fn lab_roster_skins(i: &LabInputs<'_>, c: &LabConfig, rolled: &LabRoll) -> S
     if c.wheel.on {
         let w = c.wheel;
         s.push_str(&format!("w{}.{}.{}.{}.{}", w.seconds, w.warn, w.chaos, u8::from(w.two), w.off));
+    }
+    if c.parry {
+        s.push('p');
+    }
+    if c.dodge.on {
+        let d = c.dodge;
+        s.push_str(&format!("d{}.{}.{}.{}", d.count, d.recharge, u8::from(d.on_hits), u8::from(d.steady)));
     }
     s
 }
@@ -576,6 +591,8 @@ pub fn first_config(
         enemy_di: Default::default(),
         mutators: setup_mutators(setup),
         wheel: mvs_protocol::lobby_rules::WheelOptions::default(),
+        parry: setup.parry,
+        dodge: mvs_ui::menu::lobby::wire_dodge(setup.dodge),
     }
 }
 

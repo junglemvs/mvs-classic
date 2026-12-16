@@ -1,5 +1,4 @@
-//! The game's program: the Win32 window and its swap chain, keyboard and
-//! pad input into the sim's InputState, the match loop (the sim's 60 Hz ticks, the views, the renderer, the HUD and
+//! The game's program: the window (Win32, or SDL3 on Linux) and its swap chain, keyboard and pad input into the sim's InputState, the match loop (the sim's 60 Hz ticks, the views, the renderer, the HUD and
 //! the UI drawn on one back buffer), and the perf readouts.
 
 pub mod app;
@@ -8,6 +7,7 @@ pub mod audio;
 pub mod backdrop;
 pub mod char_mods;
 pub mod console;
+pub mod film;
 pub mod fps;
 pub mod gauntlet;
 pub mod highlight;
@@ -41,6 +41,7 @@ pub mod prepare;
 pub mod rave_tier;
 pub mod replay;
 pub mod results;
+pub mod results_test;
 pub mod rumble;
 pub mod run;
 pub mod script;

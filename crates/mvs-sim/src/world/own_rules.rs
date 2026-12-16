@@ -55,10 +55,13 @@ pub enum Rule {
     Flood,
     /// Storm Flood: Flood's water as a storm sea (rain, lightning, swells): the same rules, its own look and sound.
     StormFlood,
+    /// Blackout: the picture goes dark but for a pool of light on each fighter (`blackout_at`, the view's). Nothing
+    /// a fighter does changes.
+    Blackout,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 14] = [
+    pub const ALL: [Rule; 15] = [
         Rule::MoonJump,
         Rule::Featherweight,
         Rule::Heavyweight,
@@ -73,6 +76,7 @@ impl Rule {
         Rule::BlackHole,
         Rule::Flood,
         Rule::StormFlood,
+        Rule::Blackout,
     ];
 
     /// The rule's key in `mvs_mutators::ALL` and a set-up's mutators.
@@ -92,6 +96,7 @@ impl Rule {
             Rule::BlackHole => "Chaos_Magnet",
             Rule::Flood => "Chaos_Flood",
             Rule::StormFlood => "Chaos_StormFlood",
+            Rule::Blackout => "Chaos_Blackout",
         }
     }
 
@@ -142,6 +147,8 @@ pub const ITEMS_EVERY: Real = 2.0;
 /// Ghosts: a hidden fighter shows for `GHOST_FLASH` ticks of every `GHOST_BEAT`.
 pub const GHOST_BEAT: i32 = 60;
 pub const GHOST_FLASH: i32 = 8;
+/// Blackout: the ticks its dark takes to fall at the window's start and to lift at its end.
+pub const BLACKOUT_FADE: i32 = 24;
 /// Ice Rink's share of the ground's friction, braking friction and braking deceleration.
 pub const ICE: Real = 0.1;
 /// Wind: the first warning's start after the rule comes on, the warning's and the gust's length and the cycle of one
@@ -276,6 +283,7 @@ pub fn taken_knockback(w: &World, f: FighterId) -> Real {
 /// on the player, `modes::gauntlet::lifesteal`).
 pub fn damage_dealt(w: &mut World, f: FighterId, damage: Real, dealer: Option<FighterId>) {
     crate::world::wheel_events::potato_dealt(w, f, damage, dealer);
+    dodge_hit_refund(w, f, damage, dealer);
     if crate::modes::gauntlet::on(w) {
         crate::modes::gauntlet::score::on_damage(w, f, damage, dealer); // (a run's no-hit wave, its damage dealt)
     }
@@ -297,9 +305,48 @@ pub fn air_evade_max(w: &World, f: FighterId) -> Real {
     if dodge_frenzy(w, f) { Real::MAX } else { crate::consts::AIR_EVADE_MAX }
 }
 
-/// Whether a dodge of `f` spends the dodge meter (not under Dodge Frenzy).
+/// Whether a dodge of `f` spends the dodge meter (not under Dodge Frenzy, nor with no dodge limit).
 pub fn evade_spends(w: &World, f: FighterId) -> bool {
-    !dodge_frenzy(w, f)
+    !dodge_frenzy(w, f) && w.setup.dodge.count != 0
+}
+
+/// The meter a dodge spends and a refill gives back: the beta's EVADE_METER_COST (12 to a full meter), or the share
+/// that makes the set-up's count; the meter stays MAX_EVADE_COUNT.
+pub fn dodge_cost(w: &World) -> Real {
+    let n = w.setup.dodge.count;
+    if n == crate::setup::BETA_DODGES || n == 0 {
+        crate::consts::EVADE_METER_COST
+    } else {
+        crate::consts::EVADE_METER_COST * Real::from(crate::setup::BETA_DODGES) / Real::from(n)
+    }
+}
+
+/// The share of EvadeInvulnerabilityRechargeTime the meter's refill waits, or None for no refill over time.
+pub fn dodge_recharge_scale(w: &World) -> Option<Real> {
+    match w.setup.dodge.recharge {
+        0 => None,
+        1 => Some(1.5),
+        3 => Some(0.5),
+        4 => Some(0.25),
+        _ => Some(1.0),
+    }
+}
+
+/// Whether a dodge that spent the meter keeps its whole invulnerability (the Invulnerability row's Steady).
+pub fn dodge_steady(w: &World) -> bool {
+    w.setup.dodge.steady
+}
+
+/// Recharge on Hits: half a dodge back to the fighter that took `damage` from another and to its dealer.
+// Deviation: the relaunch (MeterRegeneratedOnDealtHit / OnReceivedHit 0.5) gives it once per hit; the port gives it
+// per damage record, so a hit of several records (a multi-hit's each, a burn's ticks) gives it each time.
+fn dodge_hit_refund(w: &mut World, f: FighterId, damage: Real, dealer: Option<FighterId>) {
+    let Some(d) = dealer.filter(|&d| d != f && damage > 0.0 && w.setup.dodge.on_hits) else { return };
+    let back = dodge_cost(w) * 0.5;
+    crate::fighter::control::replenish_evade(w, f, back);
+    if !w.fighter(d).life.is_minion {
+        crate::fighter::control::replenish_evade(w, d, back);
+    }
 }
 
 /// Whether `f` jumps under Moon Jump: the rule, or a Gauntlet card on the run's player.
@@ -1170,6 +1217,22 @@ pub fn ghost_hidden(w: &World, f: FighterId) -> bool {
         && !crate::fighter::is_attacking(w, f)
         && !crate::fighter::in_hitstun(w, f)
         && w.flow.tick.rem_euclid(GHOST_BEAT) >= GHOST_FLASH
+}
+
+/// Blackout's dark `part` of a tick after this one (the view's, between two ticks: `alpha - 1`): 0 to 1 over
+/// `BLACKOUT_FADE` ticks from the rule's start, back to 0 over the last `BLACKOUT_FADE` of its window; None while it
+/// is off or not yet in. Off the match's tick alone, so a rollback or a replay's seek draws the same.
+#[allow(clippy::cast_precision_loss)]
+pub fn blackout_at(w: &World, part: Real) -> Option<Real> {
+    use crate::math::{max, min};
+    let (t, len, _) = clock(w, Rule::Blackout.key(), None)?;
+    let t = t as Real + part;
+    let fade = BLACKOUT_FADE as Real;
+    let end = len.map_or(Real::MAX, |len| (len as Real - t) / fade);
+    if t <= 0.0 || end <= 0.0 {
+        return None;
+    }
+    Some(max(min(min(t / fade, end), 1.0), 0.0))
 }
 
 /// `ownRulesLatent`: the rules' tick, behind the wheel's in the world's latent pass: Wind's gusts, Black Hole's pull

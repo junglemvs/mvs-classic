@@ -527,7 +527,7 @@ pub fn match_start_of(
     start.map = (!s.map.is_empty()).then(|| s.map.clone());
     // (the port's own) the leader's weather pick for the map; absent (a queue's) none
     start.weather = s.weather;
-    // (the port's own) the lobby's highlights; a queue's none
+    // (the port's own) the highlights match.start carries: a lobby's options, a queue's KO cam
     start.highlights = s.highlights;
     Some(start)
 }
@@ -750,10 +750,22 @@ mod tests {
             local_play: Some(false),
             mutators: Some(vec!["Mutator".into()]),
             wheel: Some(WheelWire { pool: vec!["Mutator".into()], seconds: 20, warn: 5, chaos: None, two: true }),
+            parry: true,
+            teams: None,
+            friendly_fire: true,
+            dodge: mvs_protocol::lobby_rules::DodgeOptions {
+                on: true,
+                count: 24,
+                recharge: 4,
+                on_hits: true,
+                steady: false,
+            },
             spectators: vec![SpectatorWire { account_id: "s".into(), username: "Ann".into() }],
         };
         let setup = setup_of_wire(&wire).expect("the set-up reads");
-        assert_eq!(setup.players.len(), 2);
+        assert!(setup.players.len() == 2 && setup.parry);
+        let d = setup.dodge;
+        assert!(d.count == 24 && d.recharge == 4 && d.on_hits && !d.steady, "the dodge rules read: {d:?}");
         let none = MatchSetupWire { spectators: Vec::new(), ..wire };
         assert_eq!(setup, setup_of_wire(&none).expect("the set-up reads"), "spectators change nothing in the match");
     }

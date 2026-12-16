@@ -23,6 +23,7 @@ internal static class Launch
             string key;
             using (var sha = SHA256.Create())
                 key = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(Root.ToUpperInvariant())));
+            var restart = false;
             using (var mutex = new Mutex(false, @"Local\MvsStockOrMod-" + key))
             {
                 bool acquired;
@@ -33,17 +34,23 @@ internal static class Launch
                 {
                     if (!File.Exists(OfficialLauncher) || !File.Exists(OfficialGame))
                         throw new InvalidOperationException("Extract this add-on into the folder that contains the official MVSC Launcher.exe.");
-                    if (args.Length == 0) StartStock();
+                    var returning = args.Length == 2 && args[0] == "--return-from-mod";
+                    if (!returning && !IsRunning(Runtime) && Update.Addon(Root)) restart = true;
+                    else if (args.Length == 0) StartStock();
                     else if (args.Length == 2 && args[0] == "--return-from-mod")
                     {
                         WaitForModExit(args[1]);
                         StartStock();
                     }
                     else StartMod(args.Length == 1 && args[0] == "--mod-playtest" ? new string[0] : args);
-                    return 0;
                 }
                 finally { mutex.ReleaseMutex(); }
             }
+            // The update replaced this program: start the new one, with the mutex free.
+            if (restart)
+                using (Process.Start(new ProcessStartInfo(Application.ExecutablePath,
+                    string.Join(" ", Array.ConvertAll(args, Quote))) { UseShellExecute = false })) { }
+            return 0;
         }
         catch (Exception error)
         {
@@ -105,20 +112,39 @@ internal static class Launch
         var data = Path.Combine(Root, "Mod Playtest", "data");
         var store = Path.Combine(data, "store");
         var manifest = Path.Combine(store, "store.json");
-        if (!File.Exists(manifest))
+        var stamp = Path.Combine(data, "official-store.sha256");
+        var source = Path.Combine(OfficialDataRoot(), "store");
+        var original = Path.Combine(source, "store.json");
+
+        // Checked on every launch: either side may have updated since the playtest's store was copied.
+        if (Compatibility(OfficialGame) != Compatibility(Runtime))
+            throw new InvalidOperationException(
+                "MVS Classic and the mod add-on are on different versions.\n\nUpdate MVS Classic in its launcher. " +
+                "If it is already up to date, the add-on update is not out yet: it installs itself the next time " +
+                "you start after its release.");
+        if (!File.Exists(original))
         {
-            if (Compatibility(OfficialGame) != Compatibility(Runtime))
-                throw new InvalidOperationException("This mod runtime needs an update for the installed official release.");
-            var source = Path.Combine(OfficialDataRoot(), "store");
-            var original = Path.Combine(source, "store.json");
-            if (!File.Exists(original))
+            if (!File.Exists(manifest))
                 throw new InvalidOperationException("Finish setup in the official launcher, then drop the mod again.");
-            Directory.CreateDirectory(store);
-            foreach (var name in StoreFiles(original))
-                File.Copy(Path.Combine(source, name), Path.Combine(store, name), true);
-            File.Copy(original, manifest + ".part", true);
-            File.Move(manifest + ".part", manifest);
         }
+        else
+        {
+            var current = Update.Sha256(original);
+            if (!File.Exists(manifest) || !File.Exists(stamp) || File.ReadAllText(stamp) != current)
+            {
+                Directory.CreateDirectory(store);
+                File.Delete(manifest);
+                // A fresh copy lacks the dropped characters: have the game install them again.
+                var installed = Path.Combine(data, "mods", "mvschar-installed.txt");
+                if (File.Exists(installed)) File.Delete(installed);
+                foreach (var name in StoreFiles(original))
+                    File.Copy(Path.Combine(source, name), Path.Combine(store, name), true);
+                File.Copy(original, manifest + ".part", true);
+                File.Move(manifest + ".part", manifest);
+                File.WriteAllText(stamp, current);
+            }
+        }
+        Update.Mods(Root);
         using (Start(Runtime, "--play --data " + Quote(data) + " --store " + Quote(store) + " " + string.Join(" ", mods))) { }
     }
 

@@ -97,6 +97,7 @@ fn me() -> LobbyPlayer {
         skin: String::new(),
         difficulty: 0,
         icon: String::new(),
+        sits_out: false,
     }
 }
 
@@ -148,6 +149,11 @@ impl Lobby {
     fn open(mut env: Env, online_ms: f64, events: Vec<OnlineEvent>) -> Lobby {
         let view = MenuView::new(env.bundle.clone(), env.text.clone(), view_size());
         let mut screen = MenuScreen::new(view, &mut env.run());
+        // (the app's scroll bars: a scroll box takes the wheel)
+        screen.view.set_parts(
+            Box::new(mvs_ui::menu::scroll::ScrollBars::new(env.bundle.clone())),
+            Box::new(mvs_ui::menu::rich_text::RichTexts::new(env.bundle.clone())),
+        );
         screen.view.session.online = online(Vec::new());
         screen.with_cx(&mut env.run(), |cx| Manager::show_modal(cx, "WBP_CustomGame", "customGame", "", ""));
         let mut l = Lobby { env, screen, out: ElementList::default(), n: 0, online_ms };
@@ -287,6 +293,16 @@ fn a_click_on_the_social_tab_opens_the_panel() {
 }
 
 /// The painted box of `w` as (top, bottom), in device pixels.
+/// The Experimental page's list scrolled to its end by the mouse wheel.
+fn scroll_to_end(l: &mut Lobby) {
+    let (x, y) = l.centre(l.find("customGameExperimental", "SettingsScroll"));
+    l.frames(3, &[MenuInput::MouseMove { x, y }]);
+    for _ in 0..20 {
+        l.frames(2, &[MenuInput::Wheel { notches: -3.0 }]);
+    }
+    l.frames(20, &[]);
+}
+
 fn top_bottom(l: &Lobby, w: WidgetId) -> Option<(f64, f64)> {
     let p = l.screen.view.tree().painted(w)?;
     let m = p.transform;
@@ -300,18 +316,20 @@ fn the_experimental_settings_lists_stay_on_screen() {
     let b = l.find("customGame", "ResetToDefaultsButton");
     l.click(b);
     assert!(l.up("customGameExperimental"));
+    // (the rows in view without a scroll: the first group's)
     let rows: Vec<WidgetId> = {
         let t = l.screen.view.tree();
-        let like = l.find("customGameExperimental", "UI_DropMenu_TeamStyle");
-        let parent = t.widget(like).parent.expect("the rows' box");
+        let parent = l.find("customGameExperimental", "SettingsRows");
+        let (_, fold) = top_bottom(&l, l.find("customGameExperimental", "SettingsScroll")).expect("the list");
         t.widget(parent)
             .children
             .iter()
             .copied()
             .filter(|&c| t.user_class(c) == Some("UI_DropMenuRework") && t.widget(c).vis != Vis::Collapsed)
+            .filter(|&c| top_bottom(&l, c).is_some_and(|(_, b)| b <= fold))
             .collect()
     };
-    assert!(!rows.is_empty(), "the page has its rows");
+    assert!(rows.len() >= 3, "the page shows its first rows");
     for (k, row) in rows.into_iter().enumerate() {
         let open = l.screen.view.tree().find_in(row, "mainInteractor");
         l.click(open);
@@ -490,8 +508,6 @@ fn a_long_chat_line_stays_in_its_box() {
 #[test]
 #[ignore]
 fn draw_the_lobby_chat() {
-    use mvs_d3d::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
-    use mvs_render::gpu::{Gpu, Subresource, TexDesc, TexKind, TexViews};
     let Some(mut l) = Lobby::new(env()) else { return };
     let out = std::env::var("LOBBY_CHAT_SHOT").unwrap_or_else(|_| "lobby_chat.png".into());
     let velma = LobbyPlayer { account_id: "velma".into(), username: "Velma".into(), ..me() };
@@ -519,6 +535,13 @@ fn draw_the_lobby_chat() {
             .collect();
     l.frames(2, &typed);
     l.frames(1, &[]);
+    draw(&mut l, &out);
+}
+
+/// The lobby screen as last painted, drawn to the PNG `out`.
+fn draw(l: &mut Lobby, out: &str) {
+    use mvs_d3d::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+    use mvs_render::gpu::{Gpu, Subresource, TexDesc, TexKind, TexViews};
     let gpu = Gpu::new(None, false).unwrap();
     let store = mvs_store::Store::open(mvs_store::dev_store_dir()).unwrap();
     let assets = mvs_render::Assets::open(store, &gpu).unwrap();
@@ -540,8 +563,48 @@ fn draw_the_lobby_chat() {
     ui.time = Some(1.0 + f64::from(l.n) / 60.0);
     ui.draw(&gpu, &assets, &mut l.env.fonts, &l.out, &target).unwrap();
     let px = gpu.read_texture(&target).unwrap();
-    mvs_render::image::write_png(std::path::Path::new(&out), w, h, &px).unwrap();
+    mvs_render::image::write_png(std::path::Path::new(out), w, h, &px).unwrap();
     eprintln!("{} elements, {out}", l.out.elements.len());
+}
+
+/// The Experimental page drawn to PNGs for a look (`EXPERIMENTAL_SHOT=<folder>` cargo test --test
+/// custom_lobby_clicks -- --ignored draw_the_experimental): top.png, scrolled.png three notches down and end.png.
+#[test]
+#[ignore]
+fn draw_the_experimental_pages() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let dir = std::env::var("EXPERIMENTAL_SHOT").unwrap_or_else(|_| ".".into());
+    let b = l.find("customGame", "ResetToDefaultsButton");
+    l.click(b);
+    l.frames(30, &[]);
+    draw(&mut l, &format!("{dir}/top.png"));
+    let (x, y) = l.centre(l.find("customGameExperimental", "SettingsScroll"));
+    l.frames(3, &[MenuInput::MouseMove { x, y }]);
+    l.frames(30, &[MenuInput::Wheel { notches: -3.0 }]);
+    draw(&mut l, &format!("{dir}/scrolled.png"));
+    scroll_to_end(&mut l);
+    draw(&mut l, &format!("{dir}/end.png"));
+    // the dodge meter's switch on Custom shows its rows
+    let row = l.find("customGameExperimental", "Option_Dodge");
+    let (x, y) = l.centre(l.find("customGameExperimental", "SettingsScroll"));
+    l.frames(3, &[MenuInput::MouseMove { x, y }]);
+    for _ in 0..20 {
+        l.frames(2, &[MenuInput::Wheel { notches: 3.0 }]);
+    }
+    l.frames(20, &[]);
+    let open = l.screen.view.tree().find_in(row, "mainInteractor");
+    l.click(open);
+    l.frames(30, &[]);
+    let custom = {
+        let t = l.screen.view.tree();
+        t.ids()
+            .filter(|&w| t.user_class(w) == Some("UI_ContextButton") && t.widget(w).parent.is_some())
+            .find(|&w| t.widget(t.find_in(w, "label")).text.ends_with(mvs_ui::menu::custom_text::DODGE_CUSTOM))
+            .expect("the Custom row")
+    };
+    l.click(custom);
+    l.frames(30, &[]);
+    draw(&mut l, &format!("{dir}/custom.png"));
 }
 
 impl Lobby {
@@ -777,6 +840,7 @@ fn the_mutators_list_ticks_more_than_one() {
     let b = l.find("customGame", "ResetToDefaultsButton");
     l.click(b);
     assert!(l.up("customGameExperimental"));
+    scroll_to_end(&mut l);
     let row = l.find("customGameExperimental", "Option_Mutators");
     let open = l.screen.view.tree().find_in(row, "mainInteractor");
     l.click(open);
@@ -806,18 +870,23 @@ fn the_mutators_list_ticks_more_than_one() {
     assert_eq!(sent, [("mutators".to_string(), 1 << 2), ("mutators".to_string(), (1 << 2) | (1 << 6))]);
 }
 
-/// The CHAOS WHEEL button opens the wheel's page, and its first row's On asks the lobby for the option `wheel`
-/// with the wheel on and the rest of its choices kept.
+/// The Chaos Wheel's first row on the Experimental page (scrolled to) asks the lobby for the option `wheel` with
+/// the wheel on and the rest of its choices kept.
 #[test]
 fn the_wheel_row_asks_for_the_option() {
     use mvs_protocol::messages::{ClientMessage, OptionWire};
     use mvs_ui::menu::custom_text;
     use mvs_ui::menu::online::OnlineCmd;
     let Some(mut l) = Lobby::new(env()) else { return };
-    let b = l.find("customGame", "WheelSettingsButton");
+    let b = l.find("customGame", "ResetToDefaultsButton");
     l.click(b);
-    assert!(l.up("customGameWheel"));
-    let row = l.find("customGameWheel", "Option_Wheel");
+    assert!(l.up("customGameExperimental"));
+    let row = l.find("customGameExperimental", "Option_Wheel");
+    // the list scrolls: the wheel's rows are under the fold
+    scroll_to_end(&mut l);
+    let (_, bottom) = top_bottom(&l, row).expect("the row is painted");
+    let (_, fold) = top_bottom(&l, l.find("customGameExperimental", "SettingsScroll")).expect("the list");
+    assert!(bottom <= fold + 0.5, "the wheel's row is scrolled into view ({bottom} over {fold})");
     let open = l.screen.view.tree().find_in(row, "mainInteractor");
     l.click(open);
     l.frames(30, &[]);
@@ -1313,4 +1382,34 @@ fn a_match_draws_only_the_maps_of_its_rotation() {
     r.set_team_style(LobbyStyle::FreeForAll);
     r.set_maps(&["map_m011_small".into(), "map_m011_largenoplat".into()]);
     assert_eq!(r.match_maps(&|m, s| map_plays(b, m, s)), ["map_m011_largenoplat"]);
+}
+
+/// A pad on the Experimental page: its first press focuses the top row with the list at its top, the right stick
+/// scrolls the list.
+#[test]
+fn a_pad_starts_at_the_top_and_its_right_stick_scrolls() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let b = l.find("customGame", "ResetToDefaultsButton");
+    l.click(b);
+    let sb = l.find("customGameExperimental", "SettingsScroll");
+    let offset = |l: &mut Lobby| mvs_ui::menu::scroll::scroll_offset(l.screen.view.tree_mut(), sb);
+    let press = |l: &mut Lobby, key: &'static str| {
+        l.frames(2, &[MenuInput::Key { key, down: true, repeat: false, player: 0, keyboard: 0 }]);
+        l.frames(20, &[MenuInput::Key { key, down: false, repeat: false, player: 0, keyboard: 0 }]);
+    };
+    press(&mut l, "Gamepad_DPad_Down");
+    let first = {
+        let t = l.screen.view.tree();
+        let rows = l.find("customGameExperimental", "SettingsRows");
+        let row = t.widget(rows).children.iter().copied().find(|&c| t.user_class(c) == Some("UI_DropMenuRework"));
+        row.map(|r| t.find_in(r, "mainInteractor"))
+    };
+    assert_eq!(l.screen.view.manager.get_currently_focused(0), first, "the first press focuses the top row");
+    assert_eq!(offset(&mut l), 0.0, "the list stays at its top");
+    for _ in 0..30 {
+        l.frames(1, &[MenuInput::Analog { key: "Gamepad_RightY", value: -1.0, player: 0 }]);
+    }
+    l.frames(1, &[MenuInput::Analog { key: "Gamepad_RightY", value: 0.0, player: 0 }]);
+    l.frames(30, &[]);
+    assert!(offset(&mut l) > 100.0, "the right stick scrolls the list down: {}", offset(&mut l));
 }

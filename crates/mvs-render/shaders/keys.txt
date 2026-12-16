@@ -30,6 +30,9 @@ holiday.SOURCE.HolidayMenu.ps_5_0 36d165f0e25df507
 hole.SOURCE.ShapeVS.vs_5_0 202aa2f146621c30
 hole.SOURCE.ScreenVS.vs_5_0 27dc592b2b63f9af
 hole.SOURCE.Lens.ps_5_0 cbc882d2bfaee72c
+blackout.SOURCE.ShapeVS.vs_5_0 840d6341b2f6b08d
+blackout.SOURCE.ScreenVS.vs_5_0 bff0a4749741db5c
+blackout.SOURCE.Blackout.ps_5_0 b2e6b5e98f9efe00
 flood.TROPICAL.ShapeVS.vs_5_0 1332a1a96c4b604d
 flood.TROPICAL.ScreenVS.vs_5_0 839dda4d6259771c
 flood.TROPICAL.Water.ps_5_0 6e833a7bc233e324
@@ -41,6 +44,9 @@ flood.STORM.Rain.ps_5_0 f6b16b38c5c0d995
 flood.ICE.ShapeVS.vs_5_0 1e1e92f779bbe005
 flood.ICE.ScreenVS.vs_5_0 f46a1797c6c22144
 flood.ICE.Ice.ps_5_0 e8813a6ee3aa0560
+card.SOURCE.ShapeVS.vs_5_0 125cc99e81b28a4c
+card.SOURCE.ScreenVS.vs_5_0 54ab8ac2f1182fa3
+card.SOURCE.LookShape0.ps_5_0 b6625f2f25dcfb18
 decor.SOURCE.ShapeVS.vs_5_0 33c03ded26f8396a
 decor.SOURCE.ScreenVS.vs_5_0 b5a27ef366067b01
 decor.SOURCE.LookShape0.ps_5_0 703bc0613766f55a

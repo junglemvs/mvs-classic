@@ -1,13 +1,13 @@
 # Classic Mod Installer
 
-An independent Windows launcher add-on for MVS Classic v0.2.2. It opens the
+An independent Windows launcher add-on for MVS Classic. It opens the
 official game or a separate profile for testing mods.
 
-[Download Classic Mod Installer](https://github.com/sycaustik/classic-mod-installer/releases/tag/addon-0.2.2-preview.2)
+[Download Classic Mod Installer](https://github.com/sycaustik/classic-mod-installer/releases)
 
 ## Set up
 
-1. Install [official MVS Classic v0.2.2](https://github.com/Toxcious/mvs-classic/releases/tag/v0.2.2)
+1. Install [official MVS Classic](https://github.com/Toxcious/mvs-classic/releases/latest)
    and finish its import using your own copy of the open beta.
 2. Extract the add-on beside `MVSC Launcher.exe` and keep `mod-runtime`
    beside `Play Online or Drop Mod.exe`.
@@ -30,6 +30,14 @@ first launch it prepares the separate profile from your official install.
 Double-click the add-on for official play. Disabling the last gameplay mod
 from Mod Playtest opens the official build. Drop the gameplay mod file again
 to re-enable it in the playtest.
+
+## Updates
+
+The add-on checks this repository's releases each time you start it, installs a newer one by itself and keeps
+an installed Marceline bundle current. Offline, it starts what you have. After MVS Classic updates, update the
+official game in its launcher first.
+
+Installs older than the auto updater need one last manual step: extract the newest add-on over the old files.
 
 ## Find mods
 

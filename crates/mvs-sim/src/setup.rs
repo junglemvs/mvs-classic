@@ -160,6 +160,41 @@ pub struct MatchSetup {
     /// what its moves spawn do nothing to them, while the stage's hazards and an item the stage dropped hit as ever
     /// (`combat::phases::spares`). No menu sets it: the seam a custom rule switches on.
     pub spare_opponents: bool,
+    /// (the port's own) The experimental Parry rule, on all match (`combat::parry`): a custom game's or the Lab's
+    /// Parry row.
+    pub parry: bool,
+    /// (the port's own) The match's team count where it is not the style's (`team_count`): 3 or 4 teams of a custom
+    /// game, each player's team named. None: the style's.
+    pub teams: Option<u8>,
+    /// (the port's own) The experimental Friendly Fire rule: the build's PandaGameMode.FriendlyFire, which it never
+    /// sets, on every fighter. A custom game's row.
+    pub friendly_fire: bool,
+    /// (the port's own) The dodge meter's rules (`world::own_rules` `dodge_cost` and its neighbours): a custom
+    /// game's or the Lab's Defense rows; the beta's by default.
+    pub dodge: DodgeRules,
+}
+
+/// (the port's own) The dodge meter's rules of a custom game or the Lab (mvs_protocol `DodgeOptions`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DodgeRules {
+    /// The dodges a full meter holds (the beta's 12: EVADE_METER_COST 8.3 of MAX_EVADE_COUNT 100); 0 is no limit.
+    pub count: u8,
+    /// The refill over time: 0 none, 1 slow, 2 the beta's, 3 fast, 4 very fast.
+    pub recharge: u8,
+    /// Half a dodge back to both fighters of each hit.
+    pub on_hits: bool,
+    /// A dodge that spends the meter has the whole invulnerability, not the beta's share that shrinks as it empties.
+    pub steady: bool,
+}
+
+/// The beta's dodge count and refill.
+pub const BETA_DODGES: u8 = 12;
+pub const BETA_RECHARGE: u8 = 2;
+
+impl Default for DodgeRules {
+    fn default() -> DodgeRules {
+        DodgeRules { count: BETA_DODGES, recharge: BETA_RECHARGE, on_hits: false, steady: false }
+    }
 }
 
 /// `MATCH_START_TICKS`: BPI_SetMatchStarted, counted from the first game tick.
@@ -180,12 +215,37 @@ pub const MAX_PLAYERS: usize = 8;
 /// `teamCount`: AssignPlayerAndTeamIndex_Immediate's PlayerIndex % (2, 2, 4 by team style).
 // Deviation: Free For All of more than four players (the port's own big matches) has a team per player, so player 4
 // is nobody's ally; the build's four teams would pair player 4 with player 0.
+// Deviation: (the port's own) a custom game of the Versus style may name 3 or 4 teams (`MatchSetup::teams`); the
+// build's two-team styles have two.
 pub fn team_count(setup: &MatchSetup) -> u8 {
     if setup.team_style == TeamStyle::FreeForAll {
         u8::try_from(setup.players.len().clamp(4, MAX_PLAYERS)).expect("a player count")
     } else {
-        2
+        setup.teams.map_or(2, |n| n.clamp(2, MAX_TEAMS))
     }
+}
+
+/// The most teams a Versus match of the port's own holds (`MatchSetup::teams`).
+pub const MAX_TEAMS: u8 = 4;
+
+/// (the port's own) A Versus match of more than two teams (`MatchSetup::teams`): scored by each team's pool of
+/// shared lives (`world::flow` `pool_ring_out`), its fighters at the Free For All starts (`start_style`).
+pub fn many_teams(setup: &MatchSetup) -> bool {
+    setup.team_style != TeamStyle::FreeForAll && team_count(setup) > 2
+}
+
+/// (the port's own) Whether the match keeps a pool of shared lives per team: a match of more than two teams
+/// (`many_teams`) with rules and without the stock rule, which gives each player lives of their own.
+pub fn team_pools(setup: &MatchSetup) -> bool {
+    many_teams(setup) && setup.rules.is_some_and(|r| !r.stocks)
+}
+
+/// The team style whose PlayerStarts the match takes (`START_TAGS`, `world::starts::sorted_index`): its own.
+// Deviation: (the port's own) a match of more than two teams (`many_teams`) takes Free For All's, one start a player
+// in player order: the stages' PlayerStarts carry the 1v1, 2v2, FreeForAll and CoopVsAI tags (Map_M010), none for
+// three or four teams.
+pub fn start_style(setup: &MatchSetup) -> TeamStyle {
+    if many_teams(setup) { TeamStyle::FreeForAll } else { setup.team_style }
 }
 
 /// `playerTeam`.
@@ -316,6 +376,7 @@ pub const MATCH_COMPLETE_VO_DELAY: Real = 1.8;
 
 /// `otherTeam`: the switch KillPlayerFighter and TryUpdateTeamScore use: {0: 1, 1: 0}, and an uninitialised 0 for
 /// any other team (FreeForAll teams 2 and 3).
+/// A match of more than two teams (`many_teams`) never reaches it: its ring-outs take from the pools.
 pub fn other_team(team: i32) -> i32 {
     if team == 0 { 1 } else { 0 }
 }

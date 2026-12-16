@@ -109,6 +109,8 @@ pub struct OnlineHub {
     playing: bool,
     /// The shape of the match `playing` is in, from its pm.begin (the presence's status).
     playing_as: PresenceStatus,
+    /// The queue mode of the match `playing` is in, from its pm.begin (None: a custom lobby's, or watched).
+    playing_mode: Option<QueueMode>,
     prefs: Prefs,
     /// A new name the host core took, for the settings (taken by the owner).
     pub saved_name: Option<String>,
@@ -166,6 +168,8 @@ pub struct OnlineHub {
     pub fake: Option<super::fake_queue::FakeCore>,
     /// (dev) `--fake-lobbies [n]`: the custom games list answers with this many made-up lobbies.
     pub fake_lobbies: Option<super::fake_lobbies::FakeLobbies>,
+    /// (dev) `--fake-online`: shown signed in, the online list made-up players (fake_online.rs).
+    pub fake_online: bool,
     /// The profile asks both ways (net/profile.ts).
     pub profiles: Profiles,
     compat: String,
@@ -425,6 +429,7 @@ impl OnlineHub {
             queue_session: false,
             playing: false,
             playing_as: PresenceStatus::Match,
+            playing_mode: None,
             prefs: Prefs::default(),
             saved_name: None,
             name_taken: false,
@@ -457,6 +462,7 @@ impl OnlineHub {
             profiles: Profiles::default(),
             fake: None,
             fake_lobbies: None,
+            fake_online: false,
             local: None,
             compat,
             lag,
@@ -542,6 +548,12 @@ impl OnlineHub {
     pub fn spectator_name(&self, id: &str) -> Option<String> {
         let spectators = &self.lobby.as_ref()?.spectators;
         spectators.iter().find(|p| p.account_id == id).map(|p| p.username.clone())
+    }
+
+    /// (the port's own) The lobby's last state (None: in no lobby): the results screen reads Winner Stays On's next
+    /// pair from it.
+    pub fn lobby_data(&self) -> Option<&mvs_protocol::lobby_rules::LobbyData> {
+        self.lobby.as_ref()
     }
 
     /// The session is the queue's (online.ts queued).
@@ -700,7 +712,7 @@ impl OnlineHub {
         });
         OnlineView {
             now: self.clock(),
-            connected: self.port.status.online,
+            connected: self.port.status.online || self.fake_online,
             line,
             can_join: self.port.has_link(),
             me: self.me(),
@@ -822,6 +834,12 @@ impl OnlineHub {
         match &e {
             // (the port keeps the sign-in and the way: the line reads them)
             NetEvent::Status { .. } | NetEvent::Way { .. } => return,
+            NetEvent::QueueOffRelay { proto } => {
+                if let Some(q) = &mut self.queue {
+                    q.relay_other = Some(*proto);
+                }
+                return;
+            }
             NetEvent::Invited { kind, code, from_id, from_name } => {
                 // (the port's own) with Invites off no invite is shown, a party's or a custom game's (the relay
                 // refuses them too, presence `invites`): the build's Should Show Invite? @76-357 with its
@@ -1088,6 +1106,7 @@ impl OnlineHub {
             // match's end for all
             ServerMessage::PmBegin(b) => {
                 self.playing = true;
+                self.playing_mode = if b.watcher.is_some() { None } else { b.mode };
                 self.playing_as = if b.watcher.is_some() {
                     PresenceStatus::Spectating
                 } else {
@@ -1273,7 +1292,7 @@ impl OnlineHub {
             listed: self.prefs.listed,
             invites: self.prefs.invites,
             status: Some(self.status()),
-            modes: self.searching_modes(),
+            modes: self.queue_modes(),
         };
         if self.presence_sent.as_ref() == Some(&p) {
             return;
@@ -1319,9 +1338,20 @@ impl OnlineHub {
         PresenceStatus::Menus
     }
 
-    /// (the port's own) The queues this player searches in, for the online list: none on the queue's screen before
-    /// the search starts, or once a match is found.
-    fn searching_modes(&self) -> Vec<QueueMode> {
+    /// (the port's own) The queues of this player's queue session, for the online list: on the queue's screen the
+    /// ones it searches in (none before the search starts), in a queue match its one mode (from its found match to
+    /// its end screen); none in a custom lobby, its match, the menus, or while watching. So the others tell a queue
+    /// match from a custom one; a client of before this reads the modes on the queue's status only.
+    fn queue_modes(&self) -> Vec<QueueMode> {
+        if self.playing {
+            return self.playing_mode.into_iter().collect();
+        }
+        if let Some(mode) = self.queue_end.as_ref().filter(|q| !q.closed()).and_then(|q| q.mode) {
+            return vec![mode];
+        }
+        if let Some(f) = self.queue.as_ref().and_then(|q| q.found.as_ref()) {
+            return vec![f.mode];
+        }
         if self.status() != PresenceStatus::Queue {
             return Vec::new();
         }
@@ -1471,6 +1501,9 @@ impl OnlineHub {
                     return;
                 }
                 self.who_at = now;
+                if self.fake_online {
+                    return self.take_listed(super::fake_online::players(), None);
+                }
                 if !self.port.has_link() {
                     return self.take_listed(Vec::new(), Some(BrowseNote::NoApp));
                 }
@@ -1686,7 +1719,7 @@ impl OnlineHub {
     // A queue match's start: the program's match, and its set's end session.
     fn queue_started(&mut self) {
         let Some(m) = self.queue.as_mut().and_then(|q| q.started.take()) else { return };
-        let QueueMatch { setup, perks, me, usernames, map, mode, seed, local } = m;
+        let QueueMatch { setup, perks, me, usernames, map, mode, seed, local, highlights } = m;
         self.queue = None;
         self.queue_end = Some(NetQueueEnd::new(mode, &mut self.hub));
         self.start(NetMatchStart {
@@ -1700,7 +1733,7 @@ impl OnlineHub {
                 perks,
                 weather: mvs_protocol::weather::Weather::DEFAULT,
                 watcher: None,
-                highlights: mvs_protocol::online::Highlights::default(),
+                highlights,
                 vote: false,
             },
             queue: Some(mode),
@@ -2239,6 +2272,43 @@ mod tests {
         h.run(OnlineCmd::Close, &|_| None, 40.0);
         h.frame(prefs(true), 50.0);
         assert_eq!(last(&w), Some((Some(PresenceStatus::Menus), false)));
+    }
+
+    #[test]
+    fn the_presence_names_a_queue_matchs_mode_and_no_custom_ones() {
+        let (mut h, w) = hub();
+        let last = |w: &std::rc::Rc<std::cell::RefCell<fake::Wire>>| {
+            w.borrow().posted.iter().rev().find_map(|r| match r {
+                NetRequest::Presence(p) => Some((p.status, p.modes.clone())),
+                _ => None,
+            })
+        };
+        w.borrow_mut().events = vec![NetEvent::Status { online: true, me: "a".into(), why: StatusWhy::Online }];
+        h.frame(prefs(true), 0.0);
+        h.run(OnlineCmd::Open(SessionTarget::Host), &|_| None, 0.0);
+        w.borrow_mut().events = vec![
+            NetEvent::Opened { code: "r-1".into(), me: "a".into(), chosen: true, on: SessionOn::Relay },
+            msg(&ServerMessage::Server { proto: PROTOCOL, name: "core".into() }),
+        ];
+        h.frame(prefs(true), 10.0);
+        let begin = |kind: &str, mode: Option<&str>| {
+            serde_json::json!({ "t": "pm.begin", "id": "pm1", "kind": kind, "mode": mode, "teamStyle": 1,
+                "map": "", "me": 0, "players": [
+                    { "id": "a", "name": "Ann", "team": 0, "character": "", "skin": "", "bot": false },
+                    { "id": "b", "name": "Bob", "team": 0, "character": "", "skin": "", "bot": false },
+                    { "id": "c", "name": "Cy", "team": 1, "character": "", "skin": "", "bot": false },
+                    { "id": "d", "name": "Di", "team": 1, "character": "", "skin": "", "bot": false },
+                ] })
+            .to_string()
+        };
+        w.borrow_mut().events = vec![NetEvent::Msg(begin("lobby", None))];
+        h.frame(prefs(true), 20.0);
+        assert_eq!(last(&w), Some((Some(PresenceStatus::TwoVTwo), vec![])));
+        w.borrow_mut().events = vec![msg(&ServerMessage::PmEnd { why: PmEndWhy::Left, name: String::new() })];
+        h.frame(prefs(true), 30.0);
+        w.borrow_mut().events = vec![NetEvent::Msg(begin("queue", Some("chaos")))];
+        h.frame(prefs(true), 40.0);
+        assert_eq!(last(&w), Some((Some(PresenceStatus::TwoVTwo), vec![QueueMode::Chaos])));
     }
 
     #[test]

@@ -31,6 +31,7 @@ use mvs_ui::menu::online::{KickNote, OnlineCmd};
 use mvs_ui::menu::scene::SceneCmd;
 use mvs_ui::menu::screens::pre_match::setup::PreMatchStart;
 use mvs_ui::menu::screens::results::{self, PodiumPoints, ResultsScreen};
+use mvs_ui::menu::screens::results_next::{self, NextName, NextNews, NextUp};
 use mvs_ui::menu::widgets::end_of_game::{EOGRematchStatus, QueueEnd};
 use mvs_ui::menu::{MenuExit, MenuInput, MenuScreen};
 use mvs_ui::results::EndOfGame;
@@ -58,6 +59,8 @@ pub struct ResultsStart {
     pub shot: Option<f64>,
     /// Where the shot goes.
     pub out: PathBuf,
+    /// (dev, `--results-test`'s `!`) The records whose toast buttons are pressed once the toast step has shown them.
+    pub toast: Vec<usize>,
 }
 
 /// The results screen running over the podium.
@@ -91,12 +94,17 @@ pub struct ResultsHost {
     /// The set's votes handed to the bar, and whether the set's outcome was.
     votes_seen: usize,
     set_seen: bool,
+    /// (dev) `ResultsStart::toast`, until pressed.
+    toast: Vec<usize>,
     /// The rematch's PreMatch level opens at this screen time (the rematch began; Delay(1.0)).
     rematch_at: Option<f64>,
     /// The PreMatch level was opened on the rematch.
     rematch: bool,
     /// The set ended in the rematch's wait.
     ended_seen: bool,
+    /// (the port's own) A script's Winner Stays On line (`do nextUp`), shown in place of the lobby's.
+    next_script: Option<NextNews>,
+    next_scripted: bool,
 }
 
 impl std::fmt::Debug for ResultsHost {
@@ -170,6 +178,7 @@ impl ResultsHost {
             press: shell.results_press,
             release: false,
             out: start.out,
+            toast: start.toast,
             fx: None,
             targets: Vec::new(),
             target_list: ElementList::default(),
@@ -180,6 +189,8 @@ impl ResultsHost {
             rematch_at: None,
             rematch: false,
             ended_seen: false,
+            next_script: None,
+            next_scripted: false,
         })
     }
 
@@ -456,6 +467,18 @@ impl ResultsHost {
                             let hub = shell.online.as_ref().map(|h| h.borrow());
                             crate::menus::queue_state(hub.as_deref(), n);
                         }
+                        // (the port's own) a picture of Winner Stays On's next game, which a local match never
+                        // reaches: args [names, me], the pair then the line, `me` the index of the local player's
+                        "nextUp" => {
+                            let eog = self.screen.view.session.eog.data.as_ref();
+                            self.next_script = Some(script_next_up(&args, eog));
+                        }
+                        // (the port's own) args [record]: that record's toast button pressed once it shows (a
+                        // two-exe run's toast to another player)
+                        "toast" => match args.get(0).and_then(serde_json::Value::as_u64) {
+                            Some(i) => self.toast.push(usize::try_from(i).unwrap_or(usize::MAX)),
+                            None => eprintln!("mvs: script: frame {n}: do toast {args}: no record"),
+                        },
                         _ => eprintln!("mvs: script: frame {n}: do {what} {args}: not run on the results screen"),
                     }
                 }
@@ -522,12 +545,27 @@ impl ResultsHost {
                 }
             }
             results::place_widgets(&mut self.screen, &mut self.state, &Points(renderer.as_ref()));
+            let (screen, state) = (&mut self.screen, &self.state);
+            self.toast.retain(|&i| !results::press_toast(screen, &mut run, state, i));
 
             // the frame's toasts of other players for the toast service (On Toast Received: the build's UI_Global
             // shows the notification over the podium); the menus' other events wait for the menus, and none of an
             // earlier screen is seen again
             self.screen.view.session.online.events =
                 online.as_ref().map(|h| h.borrow_mut().take_toasts()).unwrap_or_default();
+            // (the port's own) Winner Stays On's next pair, as the lobby's last state names it
+            if let Some(news) = self.next_script.take() {
+                self.next_scripted = true;
+                results::next_up(&mut self.screen, &mut run, &mut self.state, news);
+            } else if !self.next_scripted
+                && let Some(h) = online.as_ref()
+            {
+                let news = {
+                    let h = h.borrow();
+                    results_next::news(h.lobby_data(), &h.me())
+                };
+                results::next_up(&mut self.screen, &mut run, &mut self.state, news);
+            }
             if let Some(h) = online.as_ref() {
                 if self.set {
                     self.queue_news(h, &mut run);
@@ -689,5 +727,32 @@ impl ResultsHost {
             Some(end) => go_of(shell, end),
             None => Go::Menu(MenuReturn::default()),
         }
+    }
+}
+
+/// `do nextUp`'s args [names, me]: the pair, then the line; `me` the index of the local player's name (none:
+/// a watcher's); a name `$<n>` is the match's player n's.
+fn script_next_up(args: &serde_json::Value, eog: Option<&EndOfGame>) -> NextNews {
+    let named = |n: &str| {
+        let i = n.strip_prefix('$').and_then(|i| i.parse::<usize>().ok());
+        match (i, eog) {
+            (Some(i), Some(e)) if i < e.players.len() => e.name(i).to_string(),
+            _ => n.to_string(),
+        }
+    };
+    let me = args.get(1).and_then(serde_json::Value::as_u64);
+    let names: Vec<NextName> = args
+        .get(0)
+        .and_then(serde_json::Value::as_array)
+        .map(|a| a.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| NextName { name: named(n), me: me == u64::try_from(i).ok() })
+        .collect();
+    let mut it = names.into_iter();
+    match (it.next(), it.next()) {
+        (Some(a), Some(b)) => NextNews::Show(NextUp { pair: [a, b], line: it.collect() }),
+        _ => NextNews::Hide,
     }
 }

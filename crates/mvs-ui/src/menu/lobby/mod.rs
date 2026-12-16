@@ -4,7 +4,8 @@
 //! (`LocalLobby::take_events`) and turns into its own calls, as listeners would: a request changes the lobby's
 //! rules at once and its echo reaches the widget on the next drain, with the rules' values of that moment.
 //!
-//! Not ported: NetLobby and the online parts of the lobby (the wire, the code, the chat, the invitations): R4.
+//! This file is the offline lobby (`LocalLobby`). The online one, with the same requests sent to the host, is
+//! `net.rs` (`NetLobby`); `any.rs` (`Lobby`) is what the screens hold: either of the two.
 
 pub mod any;
 pub mod loadout;
@@ -17,7 +18,7 @@ use std::cell::RefCell;
 
 use indexmap::IndexMap;
 use mvs_protocol::lobby_rules::{
-    LobbyOptions, LobbyPlayer, LobbyRules, LobbyStyle, OptionKey, OptionValue, StartedMatch,
+    LobbyOptions, LobbyPlayer, LobbyRules, LobbySetup, LobbyStyle, OptionKey, OptionValue, StartedMatch,
 };
 use mvs_settings::HydraSettings;
 use mvs_sim::MatchSetup;
@@ -237,7 +238,7 @@ impl LocalLobby {
     pub fn leader_id(&self) -> &str {
         &self.rules.leader_id
     }
-    pub fn teams(&self) -> &[Vec<LobbyPlayer>; 2] {
+    pub fn teams(&self) -> &[Vec<LobbyPlayer>] {
         &self.rules.teams
     }
     pub fn players(&self) -> Vec<&LobbyPlayer> {
@@ -360,6 +361,45 @@ impl LocalLobby {
         self.defer(Echo::Teams);
     }
 
+    /// (the port's own) A picture's lobby of `n` teams: the count set as the leader's row sets it, then a bot of
+    /// `fighters` in turn on the smallest team, `bots` in all; `n` 0: a Free For All lobby.
+    pub fn script_teams(&mut self, n: u8, bots: usize, fighters: &[String], ring_outs: Option<u32>) {
+        if n == 0 {
+            self.set_team_style(LobbyStyle::FreeForAll);
+        } else {
+            self.set_option(OptionKey::Teams, OptionValue::Count(n));
+        }
+        if let Some(r) = ring_outs {
+            self.set_num_ringouts_for_win(r);
+        }
+        for i in 0..bots {
+            let Some(t) = self.rules.get_available_team_index() else { break };
+            let f = fighters.get(i % fighters.len().max(1)).map_or("", String::as_str);
+            self.add_bot(t, f, "", 4);
+        }
+    }
+
+    /// (the port's own) A picture of Winner Stays On's stop, which a local lobby (one human) never reaches: the
+    /// local player seated against `names`' first, the rest in the line, the stop at its start naming the pair.
+    pub fn script_rotation(&mut self, names: &[String]) {
+        let r = &mut self.rules;
+        let Some(me) = r.players().into_iter().find(|p| !p.is_bot).cloned() else { return };
+        let row =
+            |i: usize, n: &String| LobbyPlayer { account_id: format!("line{i}"), username: n.clone(), ..me.clone() };
+        let (Some(first), rest) = (names.first(), names.get(1..).unwrap_or_default()) else { return };
+        r.team_style = LobbyStyle::Versus;
+        r.options.teams = 2;
+        r.teams = vec![vec![me.clone()], vec![row(0, first)]];
+        r.spectators = rest.iter().enumerate().map(|(i, n)| row(i + 1, n)).collect();
+        r.options.rotation = true;
+        r.stop = Some(mvs_protocol::lobby_rules::RotationStop {
+            pair: vec![me.account_id.clone(), "line0".into()],
+            ms: mvs_protocol::lobby_rules::ROTATION_STOP_MS as u32,
+        });
+        self.defer(Echo::Teams);
+        self.defer(Echo::Options);
+    }
+
     /// JoinPlayers (WBP_CustomGame @27911): a spectator takes a player's place.
     pub fn join_players(&mut self, account_id: &str) {
         self.rules.join_players(account_id);
@@ -402,18 +442,32 @@ impl LocalLobby {
     /// yet: one is drawn). The lobby itself goes with the match (`LobbyMatch::lobby`) when the caller moves it in.
     pub fn match_setup(&mut self, src: &SetupSource<'_>, random: &mut dyn FnMut() -> f64) -> LobbyMatch {
         let StartedMatch { setup, usernames, ids } = self.rules.match_setup();
+        // (every field named, none skipped with `..`: a rule added to the lobby's set-up does not compile until
+        // this match takes it, where it would otherwise play as off in an offline lobby alone)
+        let LobbySetup {
+            team_style,
+            players,
+            rules,
+            flow,
+            allow_hazards,
+            mutators,
+            wheel,
+            parry,
+            dodge,
+            teams,
+            friendly_fire,
+        } = &setup;
         let map = match &self.starting {
             Some(s) => s.map.clone(),
             None => pick_map(&self.rules.enabled_maps, random),
         };
         let mut ms = MatchSetup {
-            team_style: match setup.team_style {
+            team_style: match *team_style {
                 0 => TeamStyle::OneVsOne,
                 1 => TeamStyle::TwoVsTwo,
                 _ => TeamStyle::FreeForAll,
             },
-            players: setup
-                .players
+            players: players
                 .iter()
                 .enumerate()
                 .map(|(slot, p)| MatchPlayer {
@@ -421,20 +475,24 @@ impl LocalLobby {
                     difficulty: p.bot.then_some(mvs_sim::math::narrow(f64::from(p.difficulty))),
                     character: p.character.clone(),
                     team: p
-                        .wire_team(slot, setup.team_style, setup.players.len())
+                        .wire_team(slot, *team_style, players.len(), *teams)
                         .map(|t| u8::try_from(t).expect("a lobby's team")),
                     ..MatchPlayer::default()
                 })
                 .collect(),
             rules: Some(Rules {
-                knockouts_to_win: mvs_sim::math::narrow(f64::from(setup.rules.knockouts_to_win)),
-                duration: mvs_sim::math::narrow(f64::from(setup.rules.duration)),
-                stocks: setup.rules.stocks,
+                knockouts_to_win: mvs_sim::math::narrow(f64::from(rules.knockouts_to_win)),
+                duration: mvs_sim::math::narrow(f64::from(rules.duration)),
+                stocks: rules.stocks,
             }),
-            flow: setup.flow,
-            allow_hazards: setup.allow_hazards,
-            mutators: setup.mutators.clone(),
-            wheel: setup.wheel.as_ref().map(sim_wheel),
+            flow: *flow,
+            allow_hazards: *allow_hazards,
+            mutators: mutators.clone(),
+            wheel: wheel.as_ref().map(sim_wheel),
+            parry: *parry,
+            dodge: sim_dodge(*dodge),
+            teams: teams.map(|t| u8::try_from(t).expect("a lobby's team count")),
+            friendly_fire: *friendly_fire,
             ..MatchSetup::default()
         };
         // the perks each player locked on the pre-match screen, and their pick's fighter and skin
@@ -529,6 +587,23 @@ pub fn sim_wheel(w: &mvs_protocol::setup::WheelWire) -> mvs_sim::setup::Wheel {
             .and_then(mvs_mutators::ChaosRate::from_key)
             .unwrap_or(mvs_mutators::ChaosRate::Normal),
         two: w.two,
+    }
+}
+
+/// The sim's dodge rules of a lobby's dodge options (the beta's while its switch is off).
+pub fn sim_dodge(d: mvs_protocol::lobby_rules::DodgeOptions) -> mvs_sim::setup::DodgeRules {
+    let d = d.in_play();
+    mvs_sim::setup::DodgeRules { count: d.count, recharge: d.recharge, on_hits: d.on_hits, steady: d.steady }
+}
+
+/// The lobby's dodge options of the sim's dodge rules (a replay's set-up, the Lab's config).
+pub fn wire_dodge(d: mvs_sim::setup::DodgeRules) -> mvs_protocol::lobby_rules::DodgeOptions {
+    mvs_protocol::lobby_rules::DodgeOptions {
+        on: d != mvs_sim::setup::DodgeRules::default(),
+        count: d.count,
+        recharge: d.recharge,
+        on_hits: d.on_hits,
+        steady: d.steady,
     }
 }
 
@@ -677,6 +752,29 @@ mod tests {
         assert_eq!(m.setup.players.len(), 3);
         assert_eq!(m.me, 1);
         assert_eq!(m.usernames, vec!["Finn", "Me", "Batman"]);
+    }
+
+    #[test]
+    fn a_local_lobby_takes_its_parry_and_dodge_rules_into_the_match() {
+        use mvs_protocol::lobby_rules::DodgeOptions;
+        let (h, p) = (HydraSettings::default(), BotPool::default());
+        let drawable = |_: &str| true;
+        let mut l = LocalLobby::new("Me");
+        l.add_bot(1, "finn", "", 4);
+        let m = l.match_setup(&src(&drawable, &h, &p), &mut zero());
+        assert!(!m.setup.parry);
+        assert_eq!(m.setup.dodge, mvs_sim::setup::DodgeRules::default(), "the beta's by default");
+        let custom = DodgeOptions { on: true, count: 6, recharge: 2, on_hits: true, steady: true };
+        l.set_option(OptionKey::Parry, OptionValue::Bool(true));
+        l.set_option(OptionKey::Dodge, OptionValue::Dodge(custom));
+        let m = l.match_setup(&src(&drawable, &h, &p), &mut zero());
+        assert!(m.setup.parry);
+        assert_eq!(m.setup.dodge, sim_dodge(custom));
+        assert_ne!(m.setup.dodge, mvs_sim::setup::DodgeRules::default());
+        // the switch back on Beta plays the beta's, whatever its rows hold
+        l.set_option(OptionKey::Dodge, OptionValue::Dodge(DodgeOptions { on: false, ..custom }));
+        let m = l.match_setup(&src(&drawable, &h, &p), &mut zero());
+        assert_eq!(m.setup.dodge, mvs_sim::setup::DodgeRules::default());
     }
 
     #[test]

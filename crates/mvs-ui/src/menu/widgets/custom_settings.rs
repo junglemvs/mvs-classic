@@ -1,11 +1,13 @@
 //! (the port's own) A custom lobby's settings: a page of lobby options
 //! (mvs_protocol::lobby_rules `OptionKey`), a row each, drawn on UI_QuickMatchSettings' tree (the art, the panel, a
 //! drop menu per row, Done and the close button; its own three menus and the hazards toggle stay collapsed). Two
-//! pages: the room's (modal id `customGameSettings`, the lobby screen's ROOM SETTINGS button, an online lobby's),
-//! the experimental rules (`customGameExperimental`, the button in Reset To Defaults' place) and the Chaos Wheel's
-//! (`customGameWheel`, the CHAOS WHEEL button beside it: `wheel_page`, the rows of `WheelOptions`). The leader's rows ask
-//! the lobby for the change at once (`on_option`); the others' show the values, greyed. The lobby screen hands the
-//! modal its lobby's state and page (`bind`) and calls `refresh` at each change of the options or the leader.
+//! pages: the room's (modal id `customGameSettings`, the lobby screen's ROOM SETTINGS button, an online lobby's) and
+//! the experimental rules (`customGameExperimental`, the button in Reset To Defaults' place; the Lab's
+//! `labExperimental`): one list in a scroll box, its rows under the headers of their groups (Match, Defense (Parry and the dodge meter),
+//! Mutators, Chaos Wheel), a row whose group is off collapsed (the wheel's own rows while it is off). The leader's
+//! rows ask the lobby for the change at once (`on_option`); the others' show the values, greyed. The lobby screen
+//! hands the modal its lobby's state and page (`bind`) and calls `refresh` at each change of the options or the
+//! leader.
 //!
 //! Deviation: the modal holds no Lobby; the lobby is the lobby screen's, which is busy while it calls this
 //! modal, so the modal takes a `LobbyView` copy at `bind` / `refresh` and asks for a change through `on_option`.
@@ -13,7 +15,8 @@
 use std::any::Any;
 
 use mvs_protocol::lobby_rules::{
-    LobbyOptions, MutatorSet, OptionKey, OptionValue, WHEEL_SECONDS_CHOICES, WHEEL_WARN_CHOICES, WheelOptions,
+    BETA_DODGES, DODGE_COUNT_CHOICES, DODGE_RECHARGE_CHOICES, DodgeOptions, LobbyOptions, MutatorSet, OptionKey,
+    OptionValue, TEAM_COUNTS, WHEEL_SECONDS_CHOICES, WHEEL_WARN_CHOICES, WheelOptions,
 };
 use serde_json::{Value, json};
 
@@ -21,9 +24,10 @@ use super::common::{ModalBase, fill_page};
 use super::controls::bar_buttons::{P_ID, P_LABEL};
 use super::controls::buttons::{ButtonMain, IconButton};
 use super::controls::drop_menu::DropMenu;
-use super::controls::interactor::{self, batch_set_context};
+use super::controls::interactor::{self, batch_set_context, batch_set_scroll_box};
 use super::controls::{find, wd};
 use super::input_binding_modal::CapturePlayersFocus;
+use super::lobby_chat::plain;
 use super::quick_match_settings::{MODE_BG, MODE_FG};
 use crate::menu::controller::{Controller, Cx, Event, Handler};
 use crate::menu::custom_text as text;
@@ -54,11 +58,22 @@ pub enum WheelPick {
     Mutator(usize),
 }
 
-/// A drop menu entry: a lobby option's value, or a Chaos Wheel choice.
+/// One of the dodge meter's choices, a part of `DodgeOptions` (`dodge_rows`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DodgePick {
+    On(bool),
+    Count(u8),
+    Recharge(u8),
+    OnHits(bool),
+    Steady(bool),
+}
+
+/// A drop menu entry: a lobby option's value, a Chaos Wheel choice or a dodge meter choice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
     Value(OptionValue),
     Wheel(WheelPick),
+    Dodge(DodgePick),
 }
 
 #[derive(Clone, Debug)]
@@ -70,12 +85,16 @@ pub struct Row {
     /// A checklist (the mutators, the wheel's pool): the values are sets of one, ticked or not; the empty set (the
     /// quick picks) sets the whole list.
     pub multi: bool,
+    /// Shown only while this holds of the options (None: always).
+    pub when: Option<fn(&LobbyOptions) -> bool>,
 }
 
 #[derive(Clone, Debug)]
 pub struct SettingsPage {
     pub title: Words,
     pub rows: Vec<Row>,
+    /// A header over the rows from each index on (a page with headers scrolls).
+    pub headers: Vec<(usize, &'static str)>,
     /// The art on the left: the lobby's mode art (None), or a texture of its own.
     pub art: Option<&'static str>,
 }
@@ -91,15 +110,17 @@ fn own(s: impl Into<String>) -> Words {
     Words::Own(s.into())
 }
 
-/// The Chaos Wheel's page: on or off, the window, the warning, the Chaos events' rate, two at once, and the pool (a
-/// checklist of `mvs_mutators::ALL` under its quick picks, each named with its tier).
-pub fn wheel_page() -> SettingsPage {
+/// The Chaos Wheel's rows: on or off, then (while it is on) the window, the warning, the Chaos events' rate, two at
+/// once, and the pool (a checklist of `mvs_mutators::ALL` under its quick picks, each named with its tier).
+pub fn wheel_rows() -> Vec<Row> {
     let w = |p: WheelPick, s: Words| (Pick::Wheel(p), s);
+    let wheel_on: fn(&LobbyOptions) -> bool = |o| o.wheel.on;
     let row = |label: &str, values: Vec<(Pick, Words)>, multi: bool| Row {
         key: OptionKey::Wheel,
         label: own(label),
         values,
         multi,
+        when: Some(wheel_on),
     };
     let mut pool = vec![
         w(WheelPick::All, own(text::POOL_ALL)),
@@ -109,37 +130,116 @@ pub fn wheel_page() -> SettingsPage {
     for (i, m) in mvs_mutators::ALL.iter().enumerate() {
         pool.push(w(WheelPick::Mutator(i), own(format!("{} ({})", text::wheel_name(m.key), text::tier_name(m.tier)))));
     }
-    SettingsPage {
-        title: own(text::CHAOS_WHEEL),
-        rows: vec![
-            row(
+    vec![
+        Row {
+            when: None,
+            ..row(
                 text::CHAOS_WHEEL,
                 vec![w(WheelPick::On(false), own(text::OFF)), w(WheelPick::On(true), own(text::ON))],
                 false,
-            ),
-            row(
-                text::WHEEL_TIME,
-                WHEEL_SECONDS_CHOICES.iter().map(|&s| w(WheelPick::Seconds(s), own(text::seconds(s)))).collect(),
-                false,
-            ),
-            row(
-                text::WHEEL_WARNING,
-                WHEEL_WARN_CHOICES.iter().map(|&s| w(WheelPick::Warn(s), own(text::seconds(s)))).collect(),
-                false,
-            ),
-            row(
-                text::WHEEL_EVENTS,
-                (0u8..4).map(|r| w(WheelPick::Chaos(r), own(text::WHEEL_RATES[usize::from(r)]))).collect(),
-                false,
-            ),
-            row(
-                text::WHEEL_TWO,
-                vec![w(WheelPick::Two(false), own(text::OFF)), w(WheelPick::Two(true), own(text::ON))],
-                false,
-            ),
-            row(text::WHEEL_POOL, pool, true),
-        ],
-        art: Some("GameMode_AXHard_BG"),
+            )
+        },
+        row(
+            text::WHEEL_TIME,
+            WHEEL_SECONDS_CHOICES.iter().map(|&s| w(WheelPick::Seconds(s), own(text::seconds(s)))).collect(),
+            false,
+        ),
+        row(
+            text::WHEEL_WARNING,
+            WHEEL_WARN_CHOICES.iter().map(|&s| w(WheelPick::Warn(s), own(text::seconds(s)))).collect(),
+            false,
+        ),
+        row(
+            text::WHEEL_EVENTS,
+            (0u8..4).map(|r| w(WheelPick::Chaos(r), own(text::WHEEL_RATES[usize::from(r)]))).collect(),
+            false,
+        ),
+        row(
+            text::WHEEL_TWO,
+            vec![w(WheelPick::Two(false), own(text::OFF)), w(WheelPick::Two(true), own(text::ON))],
+            false,
+        ),
+        row(text::WHEEL_POOL, pool, true),
+    ]
+}
+
+/// The dodge meter's rows: the dodges a full meter holds, its refill over time, half a dodge back for each hit
+/// dealt or taken, and whether a dodge's invulnerability fades as the meter empties (the beta's) or stays.
+pub fn dodge_rows() -> Vec<Row> {
+    let d = |p: DodgePick, s: Words| (Pick::Dodge(p), s);
+    let custom: fn(&LobbyOptions) -> bool = |o| o.dodge.on;
+    let row = |label: &str, values: Vec<(Pick, Words)>| Row {
+        key: OptionKey::Dodge,
+        label: own(label),
+        values,
+        multi: false,
+        when: Some(custom),
+    };
+    vec![
+        Row {
+            when: None,
+            ..row(
+                text::DODGE_METER,
+                vec![d(DodgePick::On(false), own(text::DODGE_BETA)), d(DodgePick::On(true), own(text::DODGE_CUSTOM))],
+            )
+        },
+        row(
+            text::DODGES,
+            DODGE_COUNT_CHOICES
+                .iter()
+                .map(|&n| d(DodgePick::Count(n), own(text::dodge_count(n, BETA_DODGES))))
+                .collect(),
+        ),
+        row(
+            text::DODGE_RECHARGE,
+            (0..DODGE_RECHARGE_CHOICES)
+                .map(|r| d(DodgePick::Recharge(r), own(text::DODGE_RATES[usize::from(r)])))
+                .collect(),
+        ),
+        row(
+            text::DODGE_ON_HITS,
+            vec![d(DodgePick::OnHits(false), own(text::OFF)), d(DodgePick::OnHits(true), own(text::ON))],
+        ),
+        row(
+            text::DODGE_INVULNERABILITY,
+            vec![
+                d(DodgePick::Steady(false), own(text::DODGE_FADES)),
+                d(DodgePick::Steady(true), own(text::DODGE_STEADY)),
+            ],
+        ),
+    ]
+}
+
+/// The dodge options after the choice `p`.
+pub fn dodge_after(o: DodgeOptions, p: DodgePick) -> DodgeOptions {
+    match p {
+        DodgePick::On(on) => DodgeOptions { on, ..o },
+        DodgePick::Count(count) => DodgeOptions { count, ..o },
+        DodgePick::Recharge(recharge) => DodgeOptions { recharge, ..o },
+        DodgePick::OnHits(on_hits) => DodgeOptions { on_hits, ..o },
+        DodgePick::Steady(steady) => DodgeOptions { steady, ..o },
+    }
+}
+
+/// A dodge choice's id in its drop menu.
+fn dodge_id(p: DodgePick) -> String {
+    match p {
+        DodgePick::On(b) => format!("on{}", u8::from(b)),
+        DodgePick::Count(n) => format!("n{n}"),
+        DodgePick::Recharge(r) => format!("r{r}"),
+        DodgePick::OnHits(b) => format!("h{}", u8::from(b)),
+        DodgePick::Steady(b) => format!("i{}", u8::from(b)),
+    }
+}
+
+/// The choice a dodge row shows for `o`, by the row's kind (its first entry).
+fn dodge_now(kind: DodgePick, o: DodgeOptions) -> DodgePick {
+    match kind {
+        DodgePick::On(_) => DodgePick::On(o.on),
+        DodgePick::Count(_) => DodgePick::Count(o.count),
+        DodgePick::Recharge(_) => DodgePick::Recharge(o.recharge),
+        DodgePick::OnHits(_) => DodgePick::OnHits(o.on_hits),
+        DodgePick::Steady(_) => DodgePick::Steady(o.steady),
     }
 }
 
@@ -184,6 +284,7 @@ fn pick_id(p: Pick) -> String {
     match p {
         Pick::Value(v) => option_text(v),
         Pick::Wheel(w) => wheel_id(w),
+        Pick::Dodge(d) => dodge_id(d),
     }
 }
 
@@ -229,6 +330,7 @@ pub fn room_page() -> SettingsPage {
                     (Pick::Value(OptionValue::Bool(true)), Words::Game("37F7D5A94886770D20288BA8D91BCB3D")),  // Public
                 ],
                 multi: false,
+                when: None,
             },
             // (the port's own) only the players a member invited may join (invitedOnly)
             Row {
@@ -236,8 +338,10 @@ pub fn room_page() -> SettingsPage {
                 label: Words::Own(text::INVITED_ONLY.into()),
                 values: on_off(),
                 multi: false,
+                when: None,
             },
         ],
+        headers: Vec::new(),
         art: None,
     }
 }
@@ -253,35 +357,68 @@ fn mutators_row() -> Row {
             .map(|(i, t)| (Pick::Value(OptionValue::Set(MutatorSet::default().with(i, true))), Words::Own((*t).into())))
             .collect(),
         multi: true,
+        when: None,
     }
 }
 
-/// The experimental rules, the port's own (not in the beta); the art is the arcade's hard card background. The
-/// Chaos Wheel has a page of its own (`wheel_page`).
+fn on_off_row(key: OptionKey, label: &str) -> Row {
+    Row { key, label: own(label), values: on_off(), multi: false, when: None }
+}
+
+/// (the port's own) A Versus lobby's team count, 2 to 4 (`TEAM_COUNTS`).
+fn teams_row() -> Row {
+    Row {
+        key: OptionKey::Teams,
+        label: own(text::TEAMS),
+        values: TEAM_COUNTS.iter().map(|&n| (Pick::Value(OptionValue::Count(n)), own(n.to_string()))).collect(),
+        multi: false,
+        when: None,
+    }
+}
+
+/// The experimental rules, the port's own (not in the beta), under the headers of their groups; the art is the
+/// arcade's hard card background.
 pub fn experimental_page() -> SettingsPage {
+    let mut rows = vec![
+        teams_row(),
+        on_off_row(OptionKey::Rotation, text::WINNER_STAYS_ON),
+        on_off_row(OptionKey::Stocks, text::STOCK_MODE),
+        // (the match's last KO played again, and its highlight)
+        on_off_row(OptionKey::KoCam, text::KO_CAM),
+        on_off_row(OptionKey::PlayOfMatch, text::PLAY_OF_THE_MATCH),
+        on_off_row(OptionKey::FriendlyFire, text::FRIENDLY_FIRE),
+    ];
+    let defense = rows.len();
+    rows.push(on_off_row(OptionKey::Parry, text::PARRY));
+    rows.extend(dodge_rows());
+    rows.push(mutators_row());
+    let wheel = rows.len();
+    rows.extend(wheel_rows());
     SettingsPage {
-        title: Words::Own(text::EXPERIMENTAL_TITLE.into()),
-        rows: vec![
-            Row { key: OptionKey::Stocks, label: Words::Own(text::STOCK_MODE.into()), values: on_off(), multi: false },
-            mutators_row(),
-            // (the match's last KO played again, and its highlight; both off by default)
-            Row { key: OptionKey::KoCam, label: Words::Own(text::KO_CAM.into()), values: on_off(), multi: false },
-            Row {
-                key: OptionKey::PlayOfMatch,
-                label: Words::Own(text::PLAY_OF_THE_MATCH.into()),
-                values: on_off(),
-                multi: false,
-            },
+        title: own(text::EXPERIMENTAL_TITLE),
+        rows,
+        headers: vec![
+            (0, text::SECTION_MATCH),
+            (defense, text::SECTION_DEFENSE),
+            (wheel - 1, text::MUTATOR),
+            (wheel, text::CHAOS_WHEEL),
         ],
         art: Some("GameMode_AXHard_BG"),
     }
 }
 
-/// The Lab's experimental rules: the mutators and the Chaos Wheel's rows (the Lab has no stocks).
+/// The Lab's experimental rules: as a custom lobby's but Match (the Lab has no stocks, KO cam or play of the match).
 pub fn lab_experimental_page() -> SettingsPage {
-    let mut rows = vec![mutators_row()];
-    rows.extend(wheel_page().rows);
-    SettingsPage { rows, ..experimental_page() }
+    let mut rows = vec![on_off_row(OptionKey::Parry, text::PARRY)];
+    rows.extend(dodge_rows());
+    rows.push(mutators_row());
+    let wheel = rows.len();
+    rows.extend(wheel_rows());
+    SettingsPage {
+        rows,
+        headers: vec![(0, text::SECTION_DEFENSE), (wheel - 1, text::MUTATOR), (wheel, text::CHAOS_WHEEL)],
+        ..experimental_page()
+    }
 }
 
 /// The set after a click on a checklist row's `value`: Off clears it, a mutator is ticked or unticked.
@@ -310,6 +447,8 @@ fn ticked_ids(set: MutatorSet) -> Vec<String> {
 #[derive(Clone, Copy, Debug)]
 pub struct LobbyView {
     pub leader: bool,
+    /// (the port's own) An online lobby: Winner Stays On's row is offered (a local lobby has one human).
+    pub online: bool,
     /// The mode art's ETeamStyle (0 1v1, 1 Teams, 2 Free For All).
     pub team_style: u8,
     pub options: LobbyOptions,
@@ -319,10 +458,18 @@ pub struct LobbyView {
 pub type OptionRequest = (OptionKey, OptionValue);
 
 const LONG_LIST: usize = 8;
+/// The scroll box's height (the page's units): the room the beta's page has for its rows above Done.
+const SCROLL_H: f64 = 620.0;
+/// A group header's colour: the drop menu rows' border (CHECK_BOX).
+const HEADER: crate::bundle::Rgba = super::controls::buttons::CHECK_BOX;
 const BUILD_ROWS: [&str; 4] = ["UI_DropMenu_TeamStyle", "UI_DropMenu_Ringouts", "UI_DropMenu_Time", "Toggle_Hazards"];
 
 const H_DONE: u32 = 1;
 const H_CLOSE: u32 = 2;
+/// The right stick (the manager's on_scroll) on a page that scrolls.
+const H_SCROLL: u32 = 3;
+/// The pad's first focus (the manager's navigation_start).
+const H_NAV: u32 = 4;
 /// Row `i`'s drop menu click is `H_ROW + i`.
 const H_ROW: u32 = 16;
 
@@ -333,6 +480,7 @@ struct MenuRow {
     menu: WidgetId,
     values: Vec<Pick>,
     multi: bool,
+    when: Option<fn(&LobbyOptions) -> bool>,
 }
 
 #[derive(Debug)]
@@ -341,6 +489,8 @@ pub struct CustomGameSettings {
     view: Option<LobbyView>,
     page: SettingsPage,
     menus: Vec<MenuRow>,
+    /// The rows' scroll box, on a page with headers.
+    scroll: Option<WidgetId>,
     /// (the port's own) the leader's change of an option, for the lobby screen.
     pub on_option: Event<OptionRequest>,
 }
@@ -349,8 +499,9 @@ fn option_text(v: OptionValue) -> String {
     match v {
         OptionValue::Bool(b) => b.to_string(),
         OptionValue::Set(m) => m.0.to_string(),
-        // (a wheel row's entries are `Pick::Wheel`, each with its own id)
-        OptionValue::Wheel(_) => String::new(),
+        OptionValue::Count(n) => n.to_string(),
+        // (a wheel or dodge row's entries are `Pick::Wheel` / `Pick::Dodge`, each with its own id)
+        OptionValue::Wheel(_) | OptionValue::Dodge(_) => String::new(),
     }
 }
 
@@ -361,6 +512,7 @@ impl CustomGameSettings {
             view: None,
             page: room_page(),
             menus: Vec::new(),
+            scroll: None,
             on_option: Event::default(),
         })
     }
@@ -397,11 +549,39 @@ impl CustomGameSettings {
                 t.props(like).clone(),
             )
         };
-        let (Some(parent), Some(user)) = (parent, user) else { return };
+        let (Some(mut parent), Some(user)) = (parent, user) else { return };
         let done = find(cx, "buttonDone");
         let mut at = cx.view.tree().widget(parent).children.iter().position(|c| *c == done);
         let ctx = self.base.context.clone();
-        for r in self.page.rows.clone() {
+        if !self.page.headers.is_empty() {
+            // the rows in a scroll box of a fixed height, the panel's room above Done
+            let size = plain(cx, "SizeBox", "SettingsScrollSize", json!({}), json!({}), "VerticalBoxSlot");
+            wd(cx, size).h_override = SCROLL_H;
+            let scroll = plain(cx, "ScrollBox", "SettingsScroll", json!({}), json!({}), "SizeBoxSlot");
+            cx.view.tree_mut().add(size, scroll);
+            let list = plain(
+                cx,
+                "VerticalBox",
+                "SettingsRows",
+                json!({}),
+                json!({ "Padding": { "Right": 24 } }),
+                "ScrollBoxSlot",
+            );
+            cx.view.tree_mut().add(scroll, list);
+            cx.view.tree_mut().insert(parent, size, at);
+            cx.view.manager.register_scrollbox(scroll);
+            self.scroll = Some(scroll);
+            // (the port's own) the right stick scrolls the page, as it does the Move List and the replays
+            let me = cx.w;
+            cx.view.manager.on_scroll.add(Handler { owner: me, id: H_SCROLL });
+            parent = list;
+            at = None;
+        }
+        let headers = self.page.headers.clone();
+        for (i, r) in self.page.rows.clone().into_iter().enumerate() {
+            if let Some(&(_, h)) = headers.iter().find(|(at_row, _)| *at_row == i) {
+                Self::add_header(cx, parent, h, i == 0, &mut at);
+            }
             let w = crate::menu::view::MenuView::create(cx, &user);
             let items: Vec<Value> = r
                 .values
@@ -442,9 +622,39 @@ impl CustomGameSettings {
                 menu: w,
                 values: r.values.iter().map(|(v, _)| *v).collect(),
                 multi: r.multi,
+                when: r.when,
             });
             cx.visit_dyn(w, |_, cx| DropMenu::update_context(cx, &ctx, Some(0)));
         }
+        if let Some(sb) = self.scroll {
+            // (a row the pad's focus reaches is scrolled into view)
+            let list: Vec<WidgetId> =
+                self.menus.iter().map(|m| cx.view.tree().find_in(m.menu, "mainInteractor")).collect();
+            batch_set_scroll_box(cx, &list, sb);
+        }
+    }
+
+    /// A group's header over its rows: the title's face, smaller.
+    fn add_header(cx: &mut Cx<'_>, parent: WidgetId, label: &str, first: bool, at: &mut Option<usize>) {
+        let top = if first { 0.0 } else { 28.0 };
+        let h = plain(
+            cx,
+            "TextBlock",
+            &format!("Header_{}", label.replace(' ', "")),
+            json!({
+                "Text": { "CultureInvariantString": label },
+                "Font": { "FontObject": "PFG", "TypefaceFontName": "NormsCond-ExtraBoldItalic", "Size": 26 },
+            }),
+            json!({ "Padding": { "Left": 20, "Top": top, "Bottom": 6 } }),
+            "VerticalBoxSlot",
+        );
+        {
+            let w = wd(cx, h);
+            w.upper = true;
+            w.color = HEADER;
+        }
+        cx.view.tree_mut().insert(parent, h, *at);
+        *at = at.map(|a| a + 1);
     }
 
     /// The lobby whose settings these are, and the page of them shown.
@@ -471,6 +681,8 @@ impl CustomGameSettings {
         }
         let Some(v) = self.view else { return };
         for m in &self.menus {
+            let shown = m.when.is_none_or(|f| f(&v.options)) && (m.key != OptionKey::Rotation || v.online);
+            wd(cx, m.menu).vis = if shown { Vis::SelfHitTestInvisible } else { Vis::Collapsed };
             let value = v.options.get(m.key);
             let main = cx.view.tree().find_in(m.menu, "mainInteractor");
             match (value, m.values.first()) {
@@ -480,6 +692,10 @@ impl CustomGameSettings {
                 }
                 (OptionValue::Wheel(o), Some(&Pick::Wheel(kind))) => {
                     let key = wheel_id(wheel_now(kind, o));
+                    cx.visit::<DropMenu, _>(m.menu, |d, cx| d.set_active_by_id(cx, &key));
+                }
+                (OptionValue::Dodge(o), Some(&Pick::Dodge(kind))) => {
+                    let key = dodge_id(dodge_now(kind, o));
                     cx.visit::<DropMenu, _>(m.menu, |d, cx| d.set_active_by_id(cx, &key));
                 }
                 (OptionValue::Set(set), _) if m.multi => {
@@ -517,6 +733,10 @@ impl CustomGameSettings {
         }
         let cap = find(cx, "UI_CapturePlayersFocus");
         cx.visit::<CapturePlayersFocus, _>(cap, |c, cx| c.update_context(cx, ctx));
+        // (the port's own) the pad's first press focuses the top row (the manager's default is the newest
+        // interactor, the last row, which scrolls a long page to its end)
+        let me = cx.w;
+        cx.view.manager.navigation_start.insert(ctx.to_string(), Handler { owner: me, id: H_NAV });
     }
 }
 
@@ -583,14 +803,38 @@ impl Controller for CustomGameSettings {
     }
 
     fn destruct(&mut self, cx: &mut Cx<'_>) {
+        let me = cx.w;
+        if let Some(sb) = self.scroll {
+            cx.view.manager.unregister_scrollbox(sb);
+            cx.view.manager.on_scroll.remove(Handler { owner: me, id: H_SCROLL });
+        }
+        let m = &mut cx.view.manager;
+        if m.navigation_start.get(&self.base.context).is_some_and(|h| h.owner == me) {
+            m.navigation_start.remove(&self.base.context);
+        }
         if self.page.art.is_some() {
             cx.view.release_pictures(&self.base.modal_id);
         }
     }
 
+    fn navigation_start(&mut self, cx: &mut Cx<'_>, _id: u32) -> Option<WidgetId> {
+        let v = self.view?;
+        let first = self.menus.iter().find(|m| m.when.is_none_or(|f| f(&v.options)))?;
+        Some(cx.view.tree().find_in(first.menu, "mainInteractor"))
+    }
+
     fn handle(&mut self, cx: &mut Cx<'_>, id: u32, arg: &dyn Any) {
         match id {
             H_DONE | H_CLOSE => self.request_dismiss(cx, "", false),
+            H_SCROLL => {
+                let Some((p, _, amount)) = arg.downcast_ref::<(i32, i32, f64)>() else { return };
+                if cx.view.manager.get_current_context(*p) != self.base.context {
+                    return;
+                }
+                if let Some(sb) = self.scroll {
+                    crate::menu::scroll::scroll_list(cx.view.tree_mut(), sb, *amount);
+                }
+            }
             id if id >= H_ROW => {
                 let Some(row) = self.menus.get((id - H_ROW) as usize) else { return };
                 let Some((i, _)) = arg.downcast_ref::<(i32, String)>() else { return };
@@ -609,14 +853,17 @@ impl Controller for CustomGameSettings {
                             let Some(o) = wheel_after(now, p) else { return };
                             OptionValue::Wheel(o)
                         }
+                        (Pick::Dodge(p), Some(OptionValue::Dodge(now))) => OptionValue::Dodge(dodge_after(now, p)),
                         (Pick::Value(v), _) => v,
-                        (Pick::Wheel(_), _) => return,
+                        (Pick::Wheel(_) | Pick::Dodge(_), _) => return,
                     };
                     // (the page's copy takes the change at once: a second click before the lobby's answer toggles
                     // from it)
                     if let Some(v) = &mut self.view {
                         v.options.set(key, value);
                     }
+                    // (a switch shows or hides its rows at once)
+                    self.refresh(cx, None);
                     cx.emit(self, |c| &c.on_option, &(key, value));
                 }
             }
@@ -636,16 +883,45 @@ mod tests {
     #[test]
     fn the_experimental_page_lists_every_mutator() {
         let p = experimental_page();
-        assert_eq!(p.rows[1].values.len(), mvs_protocol::lobby_rules::MUTATOR_CHOICES);
+        assert_eq!(p.rows[12].values.len(), mvs_protocol::lobby_rules::MUTATOR_CHOICES);
         assert_eq!(
-            p.rows.iter().map(|r| r.key).collect::<Vec<_>>(),
-            [OptionKey::Stocks, OptionKey::Mutators, OptionKey::KoCam, OptionKey::PlayOfMatch]
+            p.rows.iter().map(|r| r.key).take(13).collect::<Vec<_>>(),
+            [
+                OptionKey::Teams,
+                OptionKey::Rotation,
+                OptionKey::Stocks,
+                OptionKey::KoCam,
+                OptionKey::PlayOfMatch,
+                OptionKey::FriendlyFire,
+                OptionKey::Parry,
+                OptionKey::Dodge,
+                OptionKey::Dodge,
+                OptionKey::Dodge,
+                OptionKey::Dodge,
+                OptionKey::Dodge,
+                OptionKey::Mutators
+            ]
         );
+        assert_eq!(p.rows.len(), 13 + 6, "the Chaos Wheel's rows on the page");
+        assert_eq!(
+            p.headers,
+            [(0, text::SECTION_MATCH), (6, text::SECTION_DEFENSE), (12, text::MUTATOR), (13, text::CHAOS_WHEEL)]
+        );
+        let counts: Vec<Pick> = p.rows[0].values.iter().map(|v| v.0).collect();
+        assert_eq!(counts, [2, 3, 4].map(|n| Pick::Value(OptionValue::Count(n))));
+        // the wheel's and the dodge meter's own rows only while their switch is on
+        let mut o = LobbyOptions::default();
+        assert!(p.rows[7].when.is_none() && p.rows[13].when.is_none());
+        let shown = |o: &LobbyOptions, r: &Row| r.when.is_some_and(|f| f(o));
+        assert!(p.rows[8..12].iter().chain(&p.rows[14..]).all(|r| r.when.is_some() && !shown(&o, r)));
+        o.wheel.on = true;
+        o.dodge.on = true;
+        assert!(p.rows[8..12].iter().chain(&p.rows[14..]).all(|r| shown(&o, r)));
         // (the KO cam on and the play of the match off by default, and a value round-trips through the options)
         let mut o = mvs_protocol::lobby_rules::LobbyOptions::default();
         assert_eq!(o.get(OptionKey::KoCam), OptionValue::Bool(true));
         assert!(o.set(OptionKey::KoCam, OptionValue::Bool(false)));
-        for k in [OptionKey::KoCam, OptionKey::PlayOfMatch] {
+        for k in [OptionKey::KoCam, OptionKey::PlayOfMatch, OptionKey::Parry] {
             assert_eq!(o.get(k), OptionValue::Bool(false));
             assert!(o.set(k, OptionValue::Bool(true)));
             assert_eq!(o.get(k), OptionValue::Bool(true));
@@ -653,16 +929,49 @@ mod tests {
         assert_eq!(p.art, Some("GameMode_AXHard_BG"));
         assert_eq!(room_page().rows.len(), 2);
         let lab = lab_experimental_page();
-        assert_eq!(lab.rows.len(), 1 + wheel_page().rows.len());
-        assert!(lab.rows[0].multi && lab.rows[0].key == OptionKey::Mutators);
+        assert_eq!(
+            lab.rows.iter().map(|r| r.key).take(8).collect::<Vec<_>>(),
+            [
+                OptionKey::Parry,
+                OptionKey::Dodge,
+                OptionKey::Dodge,
+                OptionKey::Dodge,
+                OptionKey::Dodge,
+                OptionKey::Dodge,
+                OptionKey::Mutators,
+                OptionKey::Wheel
+            ]
+        );
+        assert!(lab.rows[6].multi);
+        assert_eq!(lab.headers, [(0, text::SECTION_DEFENSE), (6, text::MUTATOR), (7, text::CHAOS_WHEEL)]);
+    }
+
+    #[test]
+    fn the_dodge_rows_set_each_choice_and_offer_only_valid_ones() {
+        let rows = dodge_rows();
+        let mut o = DodgeOptions::default();
+        for r in &rows {
+            for (pick, _) in &r.values {
+                let Pick::Dodge(d) = *pick else { panic!("a dodge row's entries are dodge picks") };
+                let n = dodge_after(o, d);
+                assert!(n.valid(), "{d:?} gives valid options");
+                assert_eq!(dodge_id(dodge_now(d, n)), dodge_id(d), "the row shows the choice made");
+            }
+        }
+        o = dodge_after(o, DodgePick::On(true));
+        o = dodge_after(o, DodgePick::Count(0));
+        o = dodge_after(o, DodgePick::Steady(true));
+        assert_eq!(o, DodgeOptions { on: true, count: 0, steady: true, ..DodgeOptions::default() });
+        assert_eq!(text::dodge_count(12, BETA_DODGES), "12 (Beta)");
+        assert_eq!(text::dodge_count(0, BETA_DODGES), "Unlimited");
     }
 
     #[test]
     fn the_wheel_page_sets_each_choice_and_keeps_a_pool() {
-        let p = wheel_page();
-        assert_eq!(p.rows.len(), 6);
-        assert!(p.rows.iter().all(|r| r.key == OptionKey::Wheel));
-        assert_eq!(p.rows[5].values.len(), 3 + mvs_mutators::ALL.len());
+        let rows = wheel_rows();
+        assert_eq!(rows.len(), 6);
+        assert!(rows.iter().all(|r| r.key == OptionKey::Wheel));
+        assert_eq!(rows[5].values.len(), 3 + mvs_mutators::ALL.len());
         let o = WheelOptions::default();
         let o = wheel_after(o, WheelPick::On(true)).expect("on");
         let o = wheel_after(o, WheelPick::Seconds(45)).expect("a window");

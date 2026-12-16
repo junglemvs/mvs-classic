@@ -68,7 +68,7 @@ pub fn construct(w: &mut World) {
     w.stage.blast_outer = blast::outer_of(b);
     // ParentGameMode.GetPlayerStart: the first PlayerStart whose PlayerStartTag is "Player<n>" / "Respawn<n>"
     // (n = team-sorted index + 1) and that has the team style's actor tag (`starts`).
-    let tag = S::START_TAGS[setup.team_style as usize];
+    let tag = S::START_TAGS[S::start_style(&setup) as usize];
     let starts_of = |kind: StartKind, ns: &[usize]| -> Vec<SpawnPoint> {
         starts::match_starts(st, kind, tag, ns)
             .unwrap_or_else(|| panic!("the stage {} has no {kind:?} starts {ns:?} for {tag}", st.name))
@@ -427,6 +427,8 @@ pub fn new_pawn(w: &mut World, f: FighterId, x: Real, y: Real, facing: Real) {
         // pawn's montage ends nothing on the new one. The
         // count goes below 0 at such an end and `reset_match_state` puts it back to 0.
         fr.charge.attack_is_active = 0;
+        // (the port's own Parry: a new pawn is in none, and no freeze's pop waits on it)
+        fr.evade.parry = crate::combat::parry::Parry::default();
     }
     match_side::spawn(w, f, x, y, facing);
     moves::move_commands_reset(w, f); // a new pawn's Comp_Actor_MoveCommandManager
@@ -581,8 +583,10 @@ pub fn reset(w: &mut World) {
     let n = S::team_slots(&w.setup);
     w.flow.team_knockouts = vec![0.0; n];
     w.flow.team_damage = vec![0.0; n];
+    w.flow.teams_out = S::many_teams(&w.setup).then(|| vec![-1; n]);
     w.flow.tied_ffa_teams.clear();
     flow::start_stocks(w);
+    flow::start_pools(w);
     w.flow.match_started = false;
     w.flow.match_over = false;
     w.flow.timers.clear();

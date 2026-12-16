@@ -47,6 +47,12 @@ pub struct EndOfGame {
     pub info: Vec<EogPlayer>,
     /// The arcade round the match was; None: no arcade run.
     pub arcade: Option<ArcadeRun>,
+    /// (the port's own) The team count of a Versus match of more than two teams (3 or 4,
+    /// `mvs_sim::setup::many_teams`); 0 or 2 otherwise.
+    pub teams: u8,
+    /// (the port's own) By team of such a match: the tick it went out, -1 still in at the end
+    /// (`mvs_sim::world::flow::MatchState::teams_out`); empty otherwise.
+    pub teams_out: Vec<i32>,
 }
 
 /// A podium record: the PodiumData of one player with the name the widgets read from
@@ -71,14 +77,35 @@ impl EndOfGame {
         !self.spectator && self.players.get(self.me).is_some_and(|me| self.players[i].team_index == me.team_index)
     }
 
+    /// (the port's own) A Versus match of more than two teams.
+    pub fn many_teams(&self) -> bool {
+        self.teams > 2
+    }
+
     /// The ColorForIndex index of record `i`'s team colour: IsYourTeam ? 0 : 1, a spectator's `Color for Team`
     /// (the team index's palette).
+    // Deviation: (the port's own) a match of more than two teams gives each team its lobby column's colour whoever
+    // looks, as its HUD does (mvs-ui hud.rs `team_palette`): the team index's palette.
     pub fn team_colour(&self, i: usize) -> i32 {
-        if self.spectator {
-            let t = u8::try_from(self.players[i].team_index).unwrap_or(u8::MAX);
+        let t = u8::try_from(self.players[i].team_index).unwrap_or(u8::MAX);
+        if self.spectator || self.many_teams() {
             i32::try_from(mvs_view::skins::team_index_palette(t)).unwrap_or(0)
         } else {
             i32::from(!self.your_team(i))
+        }
+    }
+
+    /// Record `i`'s podium banner ColorType - 1 (`PodiumRecord.color`; Animate EOG Banner Entrance: ColorType =
+    /// Spectator View ? TeamIndex + 1 : (Your Team ? 1 : 2)).
+    // Deviation: (the port's own) a match of more than two teams takes the HUD's colour (`team_colour`): the team
+    // index, as a spectator's.
+    pub fn banner_colour(&self, i: usize) -> u8 {
+        if self.spectator {
+            u8::try_from(self.players[i].team_index).unwrap_or(0)
+        } else if self.many_teams() {
+            u8::try_from(self.team_colour(i)).unwrap_or(1)
+        } else {
+            u8::from(!self.your_team(i))
         }
     }
 
@@ -164,7 +191,8 @@ pub fn stat_rows(eog: &EndOfGame, i: usize) -> [StatRow; 2] {
     let ffa = eog.team_style == 2 && !eog.stocks;
     let (kos, damage) = high_scores(eog, i);
     // PaletteForIndex(IsYourTeam ? 0 : SelectInt(TeamIndex, 1, SpectateColors)).base; SpectateColors is a spectator's
-    let colour = if eog.spectator { eog.team_colour(i) } else { i32::from(!eog.your_team(i)) };
+    // (the port's own) more than two teams: the team's colour as the sheet's name plate has it
+    let colour = if eog.spectator || eog.many_teams() { eog.team_colour(i) } else { i32::from(!eog.your_team(i)) };
     // Round64 of DamageDealt: half away from zero (round half up, the same on the non-negative damage)
     #[allow(clippy::cast_possible_truncation)]
     let damage_value = p.damage_dealt.round() as i64;
@@ -182,15 +210,106 @@ pub fn stat_rows(eog: &EndOfGame, i: usize) -> [StatRow; 2] {
 
 /// The players in the podium's order (SortPodiumDataResults): the winners, then the others, each list with your
 /// own record first and the rest in MatchData order.
+// Deviation: (the port's own) in a match of more than two teams the others go by team (`team_rank`): the team out
+// latest first (one still in at the end ahead of all), then by their lives left (the podium's Score, the most
+// first: the time-up order), then by index, your own record first in its team. In free
+// for all of more than four the others go by their place (`ffa_rank`: the most Score, then the most damage), your
+// own record first among equals: the podium stands the best of them.
 pub fn podium_order(eog: &EndOfGame) -> Vec<usize> {
     let mut out = Vec::with_capacity(eog.players.len());
     for winners in [true, false] {
         let list = (0..eog.players.len()).filter(|&i| eog.players[i].is_winner == winners);
         let (mine, rest): (Vec<usize>, Vec<usize>) = list.partition(|&i| i == eog.me);
-        out.extend(mine);
-        out.extend(rest);
+        let mut list: Vec<usize> = mine.into_iter().chain(rest).collect();
+        if eog.many_teams() && !winners {
+            let team = |i: usize| eog.players[i].team_index;
+            list.sort_by(|&a, &b| {
+                team_rank(eog, team(b)).total_cmp_pair(&team_rank(eog, team(a))).then(team(a).cmp(&team(b)))
+            });
+        }
+        if big_ffa(eog) && !winners {
+            list.sort_by(|&a, &b| ffa_rank(eog, b).total_cmp_pair(&ffa_rank(eog, a)));
+        }
+        out.extend(list);
     }
     out
+}
+
+/// (the port's own) The podium's places: more players than it has.
+pub const PODIUM_PLACES: usize = 4;
+
+/// (the port's own) Free for all of more than four players.
+fn big_ffa(eog: &EndOfGame) -> bool {
+    eog.team_style == 2 && eog.players.len() > PODIUM_PLACES
+}
+
+/// (the port's own) What a free-for-all player is ranked by: the first stat of its sheet (Score, or KOs with stocks),
+/// then its damage.
+fn ffa_rank(eog: &EndOfGame, i: usize) -> (f64, f64) {
+    let p = &eog.players[i];
+    let first = if eog.stocks { f64::from(p.ring_outs) } else { f64::from(p.score) };
+    (first, f64::from(p.damage_dealt))
+}
+
+/// (the port's own) What a losing team of a match of more than two teams is ranked by: when it went out (`teams_out`;
+/// still in at the end above every tick), then its lives left (the podium's Score).
+fn team_rank(eog: &EndOfGame, t: i32) -> (f64, f64) {
+    let out = usize::try_from(t).ok().and_then(|t| eog.teams_out.get(t)).copied().unwrap_or(-1);
+    let out = if out < 0 { f64::INFINITY } else { f64::from(out) };
+    let lives = eog.players.iter().filter(|p| p.team_index == t).map(|p| f64::from(p.score)).fold(f64::MIN, f64::max);
+    (out, lives)
+}
+
+/// A total order on a pair of floats, the first deciding.
+trait PairOrd {
+    fn total_cmp_pair(&self, o: &Self) -> std::cmp::Ordering;
+}
+
+impl PairOrd for (f64, f64) {
+    fn total_cmp_pair(&self, o: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&o.0).then(self.1.total_cmp(&o.1))
+    }
+}
+
+/// (the port's own) The place of each record of `order` (`podium_order`), 1 the winners': a match of more than two
+/// teams ranks the teams (the losing ones by `team_rank`, equal ranks sharing a place: teams out on one tick), free
+/// for all of more than four its players (`ffa_rank`, equal ranks sharing a place); None in other matches, whose
+/// others all share the losing side.
+pub fn places(eog: &EndOfGame, order: &[usize]) -> Vec<Option<usize>> {
+    let won = |i: usize| eog.players[i].is_winner;
+    if eog.many_teams() {
+        let mut teams: Vec<i32> = Vec::new();
+        for &i in order.iter().filter(|&&i| !won(i)) {
+            let t = eog.players[i].team_index;
+            if !teams.contains(&t) {
+                teams.push(t);
+            }
+        }
+        return order
+            .iter()
+            .map(|&i| {
+                if won(i) {
+                    return Some(1);
+                }
+                let mine = team_rank(eog, eog.players[i].team_index);
+                Some(2 + teams.iter().filter(|&&t| team_rank(eog, t).total_cmp_pair(&mine).is_gt()).count())
+            })
+            .collect();
+    }
+    if big_ffa(eog) {
+        return order
+            .iter()
+            .map(|&i| {
+                if won(i) {
+                    return Some(1);
+                }
+                let mine = ffa_rank(eog, i);
+                let above = order.iter().filter(|&&o| !won(o) && ffa_rank(eog, o).total_cmp_pair(&mine).is_gt());
+                Some(2 + above.count())
+            })
+            .collect();
+    }
+    vec![None; order.len()]
 }
 
 #[cfg(test)]
@@ -288,5 +407,49 @@ mod tests {
             ..EndOfGame::default()
         };
         assert_eq!(podium_order(&eog), vec![1, 2, 0, 3]);
+    }
+
+    /// (the port's own) Four teams of two: the winners first, then each losing team together by its lives left (the
+    /// most first), then by index, your own record first in yours; the colours your team's and the opponent palettes
+    /// in team order, the two-team rule's otherwise.
+    #[test]
+    fn more_teams_results_by_team() {
+        let mut players: Vec<PodiumEntry> = (0..8).map(|i| entry(i, i % 4, 0, 0.0, i % 4 == 2)).collect();
+        // team 3 had one life left at the clock's end, teams 0 and 1 none
+        for i in [3, 7] {
+            players[i].score = 1.0;
+        }
+        for i in [0, 1, 4, 5] {
+            players[i].score = 0.0;
+        }
+        let eog = EndOfGame { team_style: 1, me: 4, teams: 4, players, ..EndOfGame::default() };
+        assert_eq!(podium_order(&eog), vec![2, 6, 3, 7, 4, 0, 1, 5]);
+        assert_eq!((0..4).map(|i| eog.team_colour(i)).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+        let eog = EndOfGame { me: 1, ..eog };
+        assert_eq!((0..4).map(|i| eog.team_colour(i)).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+        let two = EndOfGame { teams: 2, ..eog };
+        assert_eq!((0..4).map(|i| two.team_colour(i)).collect::<Vec<_>>(), vec![1, 0, 1, 1]);
+    }
+
+    /// A banner's ColorType - 1: your team 0 and the others 1; of more than two teams and a spectator's the team index.
+    #[test]
+    fn podium_banner_colours() {
+        let players: Vec<PodiumEntry> = (0..8).map(|i| entry(i, i % 4, 0, 0.0, false)).collect();
+        let four = EndOfGame { team_style: 1, me: 1, teams: 4, players, ..EndOfGame::default() };
+        assert_eq!((0..4).map(|i| four.banner_colour(i)).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+        let three = EndOfGame {
+            players: four.players[..6].iter().map(|p| PodiumEntry { team_index: p.team_index % 3, ..*p }).collect(),
+            teams: 3,
+            ..four.clone()
+        };
+        assert_eq!((0..3).map(|i| three.banner_colour(i)).collect::<Vec<_>>(), vec![0, 1, 2]);
+        let two = EndOfGame {
+            players: four.players.iter().map(|p| PodiumEntry { team_index: p.team_index % 2, ..*p }).collect(),
+            teams: 2,
+            ..four.clone()
+        };
+        assert_eq!((0..2).map(|i| two.banner_colour(i)).collect::<Vec<_>>(), vec![1, 0]);
+        let watch = EndOfGame { spectator: true, ..four };
+        assert_eq!((0..4).map(|i| watch.banner_colour(i)).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
     }
 }

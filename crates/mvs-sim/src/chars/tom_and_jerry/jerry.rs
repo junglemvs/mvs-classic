@@ -605,11 +605,12 @@ fn cap_of(w: &World, id: ActorId) -> Cap {
     }
 }
 
-/// The platforms the move meets: the world's, with IgnorePlatformsCheck (the Capsule's Platform response Ignore) the
-/// stage solids of WorldStatic that block as the stage does (`isStaticSolid` of each: `traces::statics_among`); the
-/// polygon solids after them.
+/// The platforms the move meets: the world's boxes that block the Capsule's object type, Pawn (a shield's
+/// WallbounceCollision among them: it ignores PhysicsBody, not Pawn, so Jerry stops on WW_ShieldActor and its
+/// users' shields), with IgnorePlatformsCheck (the Capsule's Platform response Ignore) the stage solids of WorldStatic
+/// that block as the stage does (`isStaticSolid` of each: `traces::statics_among`); the polygon solids after them.
 fn platforms_of(w: &mut World, ignore: bool) -> StageShapes {
-    let mut all = w.blocker_shapes(BlockKind::Nav);
+    let mut all = w.blocker_shapes(BlockKind::Pawn);
     if !ignore {
         return all;
     }
@@ -1255,7 +1256,9 @@ fn hits(w: &mut World, id: ActorId) {
     for vic in match_fighters(w) {
         let vid = w.fighter(vic).id;
         let Some(j) = jerry_of(w, id) else { return };
-        if w.fighter(vic).team.team == team
+        // (the HitBox's own overlap has no team test: DamageAndLaunch's CanBeHitBy, folded here, the Friendly Fire
+        // rule's; the class's raw tests @4266 / @9957 are the swing's)
+        if !crate::combat::phases::can_be_hit_by(w, team, Some(f), vic)
             || !alive(w, vic)
             || crate::combat::phases::no_hit_by_team(w, team, vic)
             || j.hit_set.contains(&vid)

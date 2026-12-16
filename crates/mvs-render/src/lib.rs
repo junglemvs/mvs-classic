@@ -12,7 +12,9 @@ macro_rules! stub {
 }
 
 pub mod assets;
+pub mod blackout;
 pub mod capture;
+pub mod card;
 pub mod cmesh;
 pub mod decal;
 pub mod decor;
@@ -54,6 +56,7 @@ pub mod winter;
 
 pub use assets::Assets;
 pub use gpu::Gpu;
+pub use post::Grade;
 pub use renderer::{Frame, FrameTimes, Passes, Renderer, Scalability, TrimmedAll};
 pub use swap::SwapChain;
 

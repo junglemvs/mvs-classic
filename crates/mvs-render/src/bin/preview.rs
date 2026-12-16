@@ -186,7 +186,7 @@ fn run(a: &Args) -> Result<(), String> {
     if let Some(p) = mvs_view::skins::hud_palette(&st).map_err(|x| e(&x))? {
         r.set_collection(mvs_view::skins::CENTRAL_PALETTE, &p.central_palette());
     }
-    let path = mvs_sim_trace::run::default_traces().join(format!("{}.trace", a.name));
+    let path = mvs_sim_trace::run::shown_trace(&a.name)?;
     let mut trace = mvs_trace::Trace::read(&path).map_err(|x| format!("{}: {x}", path.display()))?;
     mvs_sim_trace::drawn_with_cast(&mut trace.header.setup);
     let own = trace.header.stage.as_deref().unwrap_or(mvs_sim_trace::TRACE_STAGE).to_owned();
@@ -432,6 +432,10 @@ fn clip(out: &Path, fps: u32, frames: u32) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args().skip(1).any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     match parse(std::env::args().skip(1)).and_then(|a| run(&a)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(x) => {

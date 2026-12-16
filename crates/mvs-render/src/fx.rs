@@ -378,6 +378,9 @@ pub struct Fx {
     projectiles: IndexMap<i32, ProjFxState>,
     /// Every character's and shared class's module (taken out while its hooks run).
     chars: Vec<CharFx>,
+    /// Events the shared path met while the modules were taken out (a minion module hands its minion's events on from
+    /// its hook) and that need a module's state: drawn once the modules are back.
+    held: Vec<Event>,
     /// The decals placed by the last frame.
     decals: Vec<FloorDecal>,
     /// The level's Emitter actors' systems (begin_level).
@@ -473,6 +476,7 @@ impl Fx {
             drain_auras: IndexMap::new(),
             projectiles: IndexMap::new(),
             chars: CharFx::all(),
+            held: Vec::new(),
             decals: Vec::new(),
             level: Vec::new(),
             item_fx: IndexMap::new(),
@@ -979,6 +983,8 @@ impl Fx {
             | Event::SwordGlow { fighter, .. }
             | Event::SpawnFx { fighter, .. }
             | Event::EvadeFx { fighter }
+            | Event::ParryFx { fighter }
+            | Event::EvadeTimeFx { fighter, .. }
             | Event::EnlargeFx { fighter, .. }
             | Event::GrowFx { fighter }
             | Event::ElectricFx { fighter, .. } => Some(fighter),
@@ -1368,6 +1374,9 @@ impl Fx {
         // it is dropped; one only a module's graphs raise goes to that module; the rest are the shared path's below)
         if self.names_minion(w, e) {
             self.char_takes(|c, fx| c.minion_event(fx, w, e));
+            for e in std::mem::take(&mut self.held) {
+                self.shared_event(w, &e);
+            }
             return;
         }
         if self.char_takes(|c, fx| c.event(fx, w, e)) {
@@ -1543,9 +1552,30 @@ impl Fx {
                     self.snow_puff(w, f64::from(b.x), f64::from(b.y - cap_half(w, fid)));
                 }
             }
+            Event::ParryFx { fighter } => {
+                // (the port's own Parry) The beta's PS_Reflect at the parrier's middle, in its team's colour.
+                let Some(fid) = w.by_id(fighter) else { return };
+                let team = self.team(fighter);
+                let f = Follow::Root { id: fighter, rel: IDENTITY, up: f64::from(cap_half(w, fid)) * 0.5, scale: None };
+                self.spawn_follow(w, "PS_Reflect", f, 1.0, &[("Team", team)]);
+            }
+            Event::EvadeTimeFx { fighter, time } => {
+                // EvadeTimeFX: SpawnEmitterAttached(PS_Evade, CapsuleComponent, location 0, rotation 0, scale
+                // GetActiveMeshVFXScale (1 in the port) x Invulnerable Time x 5, SnapToTarget, auto destroy), then
+                // SetFloatParameter(Lifetime, FMax(Invulnerable Time, 0.01)). SnapToTarget keeps the world scale: the
+                // scale is the system's own, not times the actor's.
+                let s = f64::from(time) * 5.0;
+                let f = Follow::Root { id: fighter, rel: IDENTITY, up: 0.0, scale: Some([s; 3]) };
+                self.spawn_follow(w, "PS_Evade", f, 1.0, &[("Lifetime", f64::from(time).max(0.01))]);
+            }
             Event::ProjectileDeath { cls, fighter, vfx, x, y, ox, rot, scale, .. } => {
                 // (an emitter of the class's own graph that its rule draws)
                 if let Some((k, chars::ProjRule { own_emitter: Some(own), .. })) = chars::proj_rule(w.names.str(cls)) {
+                    if self.chars.is_empty() {
+                        // (handed on from a minion module's hook, the modules taken out: drawn once they are back)
+                        self.held.push(e.clone());
+                        return;
+                    }
                     let mut chars = std::mem::take(&mut self.chars);
                     let taken = own(&mut chars[k], self, w, e);
                     self.chars = chars;
@@ -2603,6 +2633,8 @@ pub(super) fn event_ids(e: &Event) -> [Option<i32>; 4] {
         | Event::SwordGlow { fighter, .. }
         | Event::MatScalar { fighter, .. }
         | Event::EvadeFx { fighter, .. }
+        | Event::EvadeTimeFx { fighter, .. }
+        | Event::ParryFx { fighter }
         | Event::PopText { fighter, .. }
         | Event::ItemUiCreate { fighter, .. }
         | Event::ItemUi { fighter, .. }

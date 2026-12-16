@@ -16,7 +16,9 @@
 
 use std::any::Any;
 
-use mvs_protocol::lobby_rules::{BOT_DIFFICULTY_EXPERT, LobbyPlayer, LobbyRules, LobbyStyle, MatchShape};
+use mvs_protocol::lobby_rules::{
+    BOT_DIFFICULTY_EXPERT, LobbyPlayer, LobbyRules, LobbyStyle, MatchShape, OptionKey, OptionValue, versus_cap,
+};
 use mvs_protocol::weather::{SkyPick, TimePick, Weather};
 use serde_json::{Value, json};
 
@@ -29,7 +31,7 @@ use super::controls::drop_menu::{DropMenu, own_item};
 use super::controls::interactor::{self, batch_set_context, batch_set_scroll_box};
 use super::controls::tooltip::{TooltipTarget, tooltip_params};
 use super::controls::{bind, find, focus_frame, slot_z_order, wd};
-use super::custom_settings::{CustomGameSettings, LobbyView, SettingsPage, experimental_page, room_page, wheel_page};
+use super::custom_settings::{CustomGameSettings, LobbyView, SettingsPage, experimental_page, room_page};
 use super::dialogs::SetUsername;
 use super::home::Homescreen;
 use super::lobby_chat::{self, ChatAction, LobbyChat};
@@ -51,6 +53,13 @@ use crate::menu::own_profile::{my_profile_icon_asset, profile_icon_by_asset, wat
 use crate::menu::screens::pre_match::setup::PreMatchStart;
 use crate::menu::view::MenuView;
 use crate::slate::{HAlign, Margin, RenderTransform, VAlign, Vis, WidgetId};
+
+mod player;
+mod team;
+mod thumbnail;
+pub use player::*;
+pub use team::*;
+pub use thumbnail::*;
 
 /// (the port's own) the space between the two columns of the free-for-all grid (CustomGameTeam.asGrid).
 const GRID_GAP: f64 = 40.0;
@@ -167,809 +176,6 @@ fn set_vis(cx: &mut Cx<'_>, name: &str, v: Vis) {
     wd(cx, w).vis = v;
 }
 
-// ---------- WBP_CustomGamePlayer ----------
-
-const P_BOT_FOCUS: u32 = 1;
-const P_BOT_UNFOCUS: u32 = 2;
-const P_INVITE_FOCUS: u32 = 3;
-const P_INVITE_UNFOCUS: u32 = 4;
-const P_INVITE_CLICK: u32 = 5;
-const P_BOT_CLICK: u32 = 6;
-const P_ICON_CLICK: u32 = 7;
-const P_SWITCH_CLICK: u32 = 8;
-const P_PROMOTE_CLICK: u32 = 9;
-const P_KICK_CLICK: u32 = 10;
-const P_DIFFICULTY: u32 = 11;
-const P_ICON_FOCUS: u32 = 12;
-const P_ICON_UNFOCUS: u32 = 13;
-const P_KICK_CONFIRMED: u32 = 14;
-const P_CHARACTER_SELECTED: u32 = 15;
-const P_CHARACTER_CANCELED: u32 = 16;
-const P_SKIN_SELECTED: u32 = 17;
-const P_SKIN_CANCELED: u32 = 18;
-const R_SHOW_CHARACTER: u32 = 1;
-const R_SHOW_SKIN: u32 = 2;
-
-/// AreSelectorsActive?'s Modal IDs.
-const BOT_SELECTOR_MODALS: [&str; 2] = ["labCharacterSelector", "labSkinSelector"];
-
-/// A player row of a team, or one of its empty slots. A bot's character and skin are the port's fighter name and the
-/// skin's SkinData name, '' the default (the build: the CharacterData and SkinData asset paths).
-/// Not ported: the social actions menu of a human's portrait button (it does nothing here). Humans pick their
-/// fighter on the pre-match screen, as in the build.
-#[derive(Debug, Default)]
-pub struct CustomGamePlayer {
-    pub add_bot_dispatch: Event<(String, String)>,
-    pub invite_player_clicked: Event<()>,
-    pub switch_team_clicked: Event<(String, WidgetId)>,
-    pub promote_player_clicked: Event<String>,
-    pub kick_player_clicked: Event<String>,
-    /// (account id, character, difficulty, skin).
-    pub on_bot_settings_changed: Event<(String, String, i32, String)>,
-    pub slot_is_empty: bool,
-    pub player: Option<LobbyPlayer>,
-    pub leader_id: String,
-    pub is_ready: bool,
-    pub can_swap_teams: bool,
-    pub facts: Facts,
-    is_leader: bool,
-    can_kick: bool,
-    /// The row's id a kick dialog was asked for.
-    pending_kick: String,
-    /// BotCharacter of the selector flow.
-    bot_character: String,
-    /// The fighter the skin selector opens on (OnCharacterSelected's Delay(0)).
-    pending_skin_of: String,
-    /// (the port's own) The ready tag under the player's name, made at its first show.
-    ready_tag: Option<WidgetId>,
-}
-
-impl CustomGamePlayer {
-    pub fn make(_cx: &mut Cx<'_>) -> Box<dyn Controller> {
-        Box::new(CustomGamePlayer::default())
-    }
-
-    fn account_id(&self) -> &str {
-        self.player.as_ref().map_or("", |p| p.account_id.as_str())
-    }
-
-    fn is_me(&self) -> bool {
-        self.account_id() == self.facts.my_id
-    }
-
-    fn btn_interactor(cx: &Cx<'_>, name: &str) -> WidgetId {
-        let b = find(cx, name);
-        cx.view.tree().find_in(b, "UI_Interactor")
-    }
-
-    /// The button the selectors hand the focus back to.
-    fn picker(&self, cx: &Cx<'_>) -> WidgetId {
-        if self.slot_is_empty || self.player.as_ref().is_some_and(|p| p.is_bot) {
-            Self::btn_interactor(cx, "btn_InviteBot")
-        } else {
-            Self::btn_interactor(cx, "IconButton")
-        }
-    }
-
-    /// AreSelectorsActive? @0: the latest modal is one of the two selectors.
-    fn selectors_active(cx: &Cx<'_>) -> bool {
-        Manager::is_modal_active(cx.view) && BOT_SELECTOR_MODALS.contains(&Manager::latest_modal_id(cx.view).as_str())
-    }
-
-    /// @3126: BotCharacter = the first of Get Characters(false, false), whatever the row's bot is; Delay(0) -> @15.
-    /// Unverified: Get Characters' order is read as the selector's own (the roster), whose first tile it then
-    /// focuses either way.
-    fn pick_bot(&mut self, cx: &mut Cx<'_>) {
-        self.bot_character = cx.view.roster().first().and_then(|r| r.fighter.clone()).unwrap_or_default();
-        cx.view.delay(0.0, Handler { owner: cx.w, id: R_SHOW_CHARACTER });
-    }
-
-    /// @112: instructions "bot"; SelectedEvent -> OnCharacterSelected, CanceledEvent -> OnCharacterSelectCanceled
-    /// (@7997: btn_InviteBot.SetFocused(true), on a bot's row too).
-    fn show_character_selector(&mut self, cx: &mut Cx<'_>) {
-        let me = cx.w;
-        let Some(m) =
-            Manager::show_modal(cx, "UI_LAB_CharacterSelector", "labCharacterSelector", "bot", &self.bot_character)
-        else {
-            return;
-        };
-        cx.visit::<LabCharacterSelector, _>(m, |s, _| {
-            s.selected_event.add(Handler { owner: me, id: P_CHARACTER_SELECTED });
-            s.canceled_event.add(Handler { owner: me, id: P_CHARACTER_CANCELED });
-        });
-    }
-
-    /// OnCharacterSelected @3071: Delay(0) -> @565, the skin selector of the event's character (instructions "lab").
-    /// ChoseRandom is not read: the fighter the Random tile rolled goes on to its skins like a picked one.
-    /// Deviation: a roll on a fighter the port does not have takes one of the ported ones (as the Lab's Random does).
-    fn on_character_selected(&mut self, cx: &mut Cx<'_>, c: &RosterEntry, random: bool) {
-        let fighter = match c.fighter.clone() {
-            Some(f) => f,
-            None if random => {
-                let n = cx.view.fighters().len();
-                let at = ((cx.view.manager.random() * n as f64).floor() as usize).min(n.saturating_sub(1));
-                match cx.view.fighters().keys().nth(at) {
-                    Some(k) => k.clone(),
-                    None => return,
-                }
-            }
-            None => return,
-        };
-        self.pending_skin_of = fighter;
-        cx.view.delay(0.0, Handler { owner: cx.w, id: R_SHOW_SKIN });
-    }
-
-    fn show_skin_selector(&mut self, cx: &mut Cx<'_>) {
-        let me = cx.w;
-        let f = self.pending_skin_of.clone();
-        let Some(m) = Manager::show_modal(cx, "UI_LAB_SkinSelector", "labSkinSelector", "lab", &f) else { return };
-        cx.visit::<LabSkinSelector, _>(m, |s, _| {
-            s.selected_event.add(Handler { owner: me, id: P_SKIN_SELECTED });
-            // OnSkinCanceled @4733 -> @112: the character selector again, on BotCharacter
-            s.canceled_event.add(Handler { owner: me, id: P_SKIN_CANCELED });
-        });
-    }
-
-    /// OnSkinSelected @4631: an empty slot asks for the bot (AddBotDispatch @4593); a bot's row asks for the change
-    /// (@3607: UpdateBotPortrait, which reloads the row's present character, then OnBotSettingsChanged with the row's
-    /// difficulty). The row shows the change at the lobby's echo (UpdateData). `skin`: the pick's MatchPlayer.skin
-    /// ('' for the port's default).
-    fn bot_picked(&mut self, cx: &mut Cx<'_>, character: &str, skin: &str) {
-        self.bot_character = character.to_string();
-        let p = self.picker(cx);
-        interactor::set_focused(cx, p, true);
-        if self.slot_is_empty {
-            cx.emit(self, |c| &c.add_bot_dispatch, &(character.to_string(), skin.to_string()));
-        } else if let Some(pl) = self.player.clone().filter(|p| p.is_bot) {
-            let a = (pl.account_id, character.to_string(), pl.difficulty, skin.to_string());
-            cx.emit(self, |c| &c.on_bot_settings_changed, &a);
-        }
-    }
-
-    fn update_add_button_visibility(cx: &mut Cx<'_>, focused: bool) {
-        let b = find(cx, "AddPlayerButtonBox");
-        wd(cx, b).opacity = if focused { 1.0 } else { 0.0 };
-        set_vis(cx, "Icon_plus", if focused { Vis::Hidden } else { Vis::SelfHitTestInvisible });
-    }
-
-    fn update_leader_info(&mut self, leader_id: &str) {
-        self.leader_id = leader_id.to_string();
-        self.is_leader = self.account_id() == leader_id;
-        self.can_kick = self.facts.am_leader && !self.is_leader;
-    }
-
-    pub fn update_data(
-        &mut self,
-        cx: &mut Cx<'_>,
-        player: LobbyPlayer,
-        leader_id: &str,
-        is_ready: bool,
-        can_swap_teams: bool,
-        facts: Facts,
-    ) {
-        self.player = Some(player);
-        self.facts = facts;
-        self.is_ready = is_ready;
-        self.can_swap_teams = can_swap_teams;
-        self.update_leader_info(leader_id);
-        let s = Self::btn_interactor(cx, "buttonSwitchTeam");
-        interactor::set_interactable(cx, s, true);
-        self.update_appearance(cx);
-    }
-
-    pub fn update_appearance(&mut self, cx: &mut Cx<'_>) {
-        if self.slot_is_empty {
-            set_vis(cx, "Icon_plus", Vis::SelfHitTestInvisible);
-            set_vis(cx, "QuadBorder_1", Vis::SelfHitTestInvisible);
-            set_vis(cx, "PlayerInfoBox", Vis::Collapsed);
-            set_vis(cx, "MeIndicator", Vis::Collapsed);
-            set_vis(cx, "emptyBG", Vis::Hidden);
-            set_vis(cx, "AddPlayerButtonBox", Vis::SelfHitTestInvisible);
-            return;
-        }
-        let Some(p) = self.player.clone() else { return };
-        let me = self.is_me();
-        let leader = self.facts.am_leader;
-        let icon_btn = find(cx, "IconButton");
-        let icon_interactor = Self::btn_interactor(cx, "IconButton");
-        set_vis(cx, "Icon_plus", Vis::Collapsed);
-        set_vis(cx, "QuadBorder_1", Vis::Collapsed);
-        let container = cx.view.tree().find_in(icon_btn, "IconContainer");
-        wd(cx, container).pad = Margin { l: 0.0, t: 0.0, r: 0.0, b: 0.0 };
-        set_vis(cx, "PlayerInfoBox", Vis::SelfHitTestInvisible);
-        set_vis(cx, "buttonKickPlayer", if self.can_kick { Vis::Visible } else { Vis::Collapsed });
-        set_vis(cx, "buttonPromotePlayer", if leader && !me && !p.is_bot { Vis::Visible } else { Vis::Collapsed });
-        let diff = find(cx, "dropdownBotDifficulty");
-        let diff_main = cx.view.tree().find_in(diff, "mainInteractor");
-        interactor::set_interactable(cx, diff_main, self.can_kick);
-        set_vis(cx, "EditIcon", if self.can_kick { Vis::HitTestInvisible } else { Vis::Collapsed });
-        set_vis(cx, "buttonSwitchTeam", if me && self.can_swap_teams { Vis::Visible } else { Vis::Collapsed });
-        set_vis(cx, "MeIndicator", if me { Vis::HitTestInvisible } else { Vis::Collapsed });
-        let me_ind = find(cx, "MeIndicator");
-        let c = palette_entry(cx, 2);
-        wd(cx, me_ind).color = c;
-        set_vis(cx, "emptyBG", Vis::SelfHitTestInvisible);
-        // SetReady (@4748, UpdateData @7411): a ready row's ReadyCheck collapsed and its portrait white; a row not
-        // ready plays SpinAnimation over a dimmed portrait.
-        // Deviation: (the port's own, user decision) every joined row is drawn as a ready one: the spin and the grey
-        // read as a player still joining. The ready state is the tag under the name (`update_ready_tag`).
-        set_vis(cx, "ReadyCheck", Vis::Collapsed);
-        let owner = cx.w;
-        if cx.view.is_animation_playing(owner, "SpinAnimation") {
-            cx.view.stop_animation(owner, "SpinAnimation");
-        }
-        wd(cx, icon_btn).color = [1.0, 1.0, 1.0, 1.0]; // @10587
-        self.update_ready_tag(cx, &p);
-        let title = find(cx, "PlayerTitle");
-        let kick = find(cx, "buttonKickPlayer");
-        let kick_image = cx.view.tree().find_in(kick, "iconImage");
-        let icon_image = cx.view.tree().find_in(icon_btn, "iconImage");
-        if p.is_bot {
-            interactor::set_interactable(cx, icon_interactor, self.can_kick);
-            set_vis(cx, "PlayerButtonStrip", Vis::Collapsed);
-            set_vis(cx, "statusIndicator_1", Vis::Collapsed);
-            set_vis(cx, "IsLeaderContainer", Vis::Collapsed);
-            set_vis(cx, "dropdownBotDifficulty", Vis::SelfHitTestInvisible);
-            wd(cx, kick_image).tex = Some("ui_icons_x".into());
-            // (the port's own) Expert after Hard
-            DropMenu::offer_own_item(cx, diff, custom_text::EXPERT_DIFFICULTY, EXPERT_ID);
-            let id = bot_difficulty_id(p.difficulty);
-            cx.visit::<DropMenu, _>(diff, |d, cx| d.set_active_by_id(cx, id));
-            // UpdateBotPortrait @2929 -> OnCharacterLoaded @3708: "{DisplayName} (Bot)" of the CharacterData;
-            // OnSkinAssetLoaded @13140: the SkinData's VariantIconMaterial (a skin the bundle does not have: the
-            // fighter's default one; a fighter it does not have: the tree's icon and the lobby's name)
-            let f = cx.view.fighters().get(&p.character).cloned();
-            wd(cx, title).text =
-                format!("{} (Bot)", f.as_ref().map_or(p.username.as_str(), |f| f.display_name.as_str()));
-            if let Some(f) = &f {
-                let tex = skin_by_name(Some(f), &p.skin).map_or(&f.skin.icon, |s| &s.icon).clone();
-                wd(cx, icon_image).tex = Some(tex);
-            }
-        } else {
-            interactor::set_interactable(cx, icon_interactor, true);
-            set_vis(cx, "PlayerButtonStrip", Vis::SelfHitTestInvisible);
-            set_vis(cx, "statusIndicator_1", Vis::SelfHitTestInvisible);
-            set_vis(cx, "dropdownBotDifficulty", Vis::Collapsed);
-            // (a human's EditIcon is Collapsed)
-            set_vis(cx, "EditIcon", Vis::Collapsed);
-            // the row's ProfileIconPath (@7292 / @12978): not empty, LoadAsset -> IconButton.iconImage
-            // SetBrushFromSoftTexture(the ProfileIconData's TextureRef) (@1164 / @1514); empty, the brush stays. The
-            // port's lobby row carries the asset name (the server's, from each player's profile.icon); the player's
-            // own row takes the stored one, which a local lobby's row lacks.
-            let asset = if me { my_profile_icon_asset(&cx.prefs.hydra) } else { p.icon.clone() };
-            if let Some(tex) = profile_icon_by_asset(cx.view, &asset).and_then(|e| picture_name(e.icon.as_deref()?)) {
-                wd(cx, icon_image).tex = Some(tex);
-            }
-            wd(cx, kick_image).tex = Some("ui_icons_kick".into()); // @12613
-            let il = find(cx, "IsLeader");
-            let c = palette_entry(cx, 2);
-            wd(cx, il).color = c;
-            set_vis(cx, "IsLeaderContainer", if self.is_leader { Vis::SelfHitTestInvisible } else { Vis::Collapsed });
-            wd(cx, title).text = p.username.clone();
-        }
-        // @10120-10448: the tip of the leader mark, shown while the mouse is on it
-        let tt = find(cx, "leaderTooltipTarget");
-        cx.visit::<TooltipTarget, _>(tt, |t, _| t.params = tooltip_params("Lobby Leader", true, 0.0, 45.0, 2));
-    }
-
-    /// (the port's own) READY in green or NOT READY in grey under a human's name, in an online lobby (one with a
-    /// READY button); none for the leader (who starts the match) and for a bot.
-    fn update_ready_tag(&mut self, cx: &mut Cx<'_>, p: &LobbyPlayer) {
-        let show = self.facts.ready_button && !p.is_bot && !self.is_leader;
-        if !show && self.ready_tag.is_none() {
-            return;
-        }
-        let tag = match self.ready_tag {
-            Some(t) => t,
-            None => {
-                // the name's face (PlayerTitle, NormsCond-ExtraBoldItalic at its default 24) a size down
-                let t = super::lobby_chat::plain(
-                    cx,
-                    "TextBlock",
-                    "ReadyTag",
-                    json!({
-                        "Text": { "CultureInvariantString": "" },
-                        "Font": { "FontObject": "PFG", "TypefaceFontName": "NormsCond-ExtraBoldItalic", "Size": 18 },
-                        "TextTransformPolicy": "ETextTransformPolicy::ToUpper",
-                    }),
-                    json!({ "Padding": { "Top": 2 }, "HorizontalAlignment": "HAlign_Left" }),
-                    "VerticalBoxSlot",
-                );
-                let bx = find(cx, "VerticalBox_0");
-                MenuView::add_child(cx, bx, t, Some(1));
-                self.ready_tag = Some(t);
-                t
-            }
-        };
-        let (text, color) = if self.is_ready {
-            (custom_text::SLOT_READY, READY_GREEN)
-        } else {
-            (custom_text::SLOT_NOT_READY, READY_GREY)
-        };
-        let w = wd(cx, tag);
-        w.vis = if show { Vis::HitTestInvisible } else { Vis::Collapsed };
-        w.text = text.to_string();
-        w.color = color;
-    }
-
-    pub fn update_context(&self, cx: &mut Cx<'_>, ctx: &str) {
-        let mut list = vec![Self::btn_interactor(cx, "btn_InviteBot"), Self::btn_interactor(cx, "btn_InvitePlayer")];
-        for n in ["IconButton", "buttonKickPlayer", "buttonSwitchTeam", "buttonPromotePlayer"] {
-            list.push(Self::btn_interactor(cx, n));
-        }
-        batch_set_context(cx, &list, ctx);
-        let d = find(cx, "dropdownBotDifficulty");
-        cx.visit_dyn(d, |_, cx| DropMenu::update_context(cx, ctx, None));
-    }
-}
-
-impl Controller for CustomGamePlayer {
-    fn on_initialized(&mut self, cx: &mut Cx<'_>) {
-        self.slot_is_empty = cx.view.tree().props(cx.w).get("SlotIsEmpty?").and_then(|v| v.as_bool()).unwrap_or(false);
-        // (the catalogue's arrival seeds an empty icon: a row reads the icon after it)
-        if !self.slot_is_empty {
-            watch_profile_icon(cx);
-        }
-        let me = cx.w;
-        let (bot, invite) = (Self::btn_interactor(cx, "btn_InviteBot"), Self::btn_interactor(cx, "btn_InvitePlayer"));
-        if let Some(s) = cx.view.manager.interactor_mut(invite) {
-            s.manual_left = Some(bot);
-        }
-        if let Some(s) = cx.view.manager.interactor_mut(bot) {
-            s.manual_right = Some(invite);
-        }
-        // @5109: the slot's wobbler is an outline quad; the second SetInteractor replaces the first
-        let fc = find(cx, "UI_FocusedCommon");
-        let wob = cx.view.tree().find_in(fc, "Wobbler");
-        cx.visit::<super::common::Quadrilateral, _>(wob, |q, cx| q.set_outline(cx, 0.1));
-        focus_frame(cx, fc, bot);
-        for (n, f, u) in
-            [("btn_InviteBot", P_BOT_FOCUS, P_BOT_UNFOCUS), ("btn_InvitePlayer", P_INVITE_FOCUS, P_INVITE_UNFOCUS)]
-        {
-            let b = find(cx, n);
-            cx.visit::<ButtonSecondaryVertical, _>(b, |b, _| {
-                b.on_focus.add(Handler { owner: me, id: f });
-                b.on_unfocus.add(Handler { owner: me, id: u });
-            });
-        }
-        let ib = find(cx, "btn_InvitePlayer");
-        cx.visit::<ButtonSecondaryVertical, _>(ib, |b, _| b.on_click.add(Handler { owner: me, id: P_INVITE_CLICK }));
-        // btn_InviteBot OnClick @4738 -> @3126
-        let bb = find(cx, "btn_InviteBot");
-        cx.visit::<ButtonSecondaryVertical, _>(bb, |b, _| b.on_click.add(Handler { owner: me, id: P_BOT_CLICK }));
-        // IconButton OnClick @3303: a bot's goes the same way; a human's opens the social actions menu (not ported:
-        // nothing happens)
-        for (n, id) in [
-            ("IconButton", P_ICON_CLICK),
-            ("buttonSwitchTeam", P_SWITCH_CLICK),
-            ("buttonPromotePlayer", P_PROMOTE_CLICK),
-            ("buttonKickPlayer", P_KICK_CLICK),
-        ] {
-            let b = find(cx, n);
-            cx.visit::<IconButton, _>(b, |b, _| b.on_click.add(Handler { owner: me, id }));
-        }
-        let d = find(cx, "dropdownBotDifficulty");
-        cx.visit::<DropMenu, _>(d, |d, _| d.on_click.add(Handler { owner: me, id: P_DIFFICULTY }));
-    }
-
-    fn pre_construct(&mut self, cx: &mut Cx<'_>) {
-        Self::update_add_button_visibility(cx, false);
-        let l = self.leader_id.clone();
-        self.update_leader_info(&l);
-        self.update_appearance(cx);
-    }
-
-    fn construct(&mut self, cx: &mut Cx<'_>) {
-        let i = Self::btn_interactor(cx, "IconButton");
-        bind(cx, i, |s| &mut s.on_focus, P_ICON_FOCUS);
-        bind(cx, i, |s| &mut s.on_unfocus, P_ICON_UNFOCUS);
-    }
-
-    fn resume(&mut self, cx: &mut Cx<'_>, id: u32) {
-        match id {
-            R_SHOW_CHARACTER if !Self::selectors_active(cx) => self.show_character_selector(cx),
-            R_SHOW_SKIN if !Self::selectors_active(cx) => self.show_skin_selector(cx),
-            _ => {}
-        }
-    }
-
-    fn handle(&mut self, cx: &mut Cx<'_>, id: u32, arg: &dyn Any) {
-        let _ = arg;
-        match id {
-            P_BOT_FOCUS | P_INVITE_FOCUS => Self::update_add_button_visibility(cx, true),
-            P_BOT_UNFOCUS | P_INVITE_UNFOCUS => Self::update_add_button_visibility(cx, false),
-            P_INVITE_CLICK => {
-                cx.emit(self, |c| &c.invite_player_clicked, &());
-                Self::update_add_button_visibility(cx, false);
-            }
-            P_BOT_CLICK => self.pick_bot(cx),
-            P_CHARACTER_SELECTED => {
-                if let Some((c, random)) = arg.downcast_ref::<(RosterEntry, bool)>() {
-                    self.on_character_selected(cx, c, *random);
-                }
-            }
-            P_CHARACTER_CANCELED => {
-                let p = self.picker(cx);
-                interactor::set_focused(cx, p, true);
-            }
-            P_SKIN_SELECTED => {
-                if let Some((character, skin)) = arg.downcast_ref::<(String, SkinInfo)>() {
-                    // (the pick's MatchPlayer.skin: '' for the port's default)
-                    let name = picked_skin(cx.view.fighters().get(character), &skin.name);
-                    self.bot_picked(cx, character, &name);
-                }
-            }
-            P_SKIN_CANCELED => self.show_character_selector(cx),
-            P_ICON_CLICK => {
-                if self.player.as_ref().is_some_and(|p| p.is_bot) {
-                    self.pick_bot(cx);
-                }
-            }
-            P_SWITCH_CLICK => {
-                let a = (self.account_id().to_string(), cx.w);
-                cx.emit(self, |c| &c.switch_team_clicked, &a);
-                let s = Self::btn_interactor(cx, "buttonSwitchTeam");
-                interactor::set_interactable(cx, s, false);
-            }
-            P_PROMOTE_CLICK => {
-                let a = self.account_id().to_string();
-                cx.emit(self, |c| &c.promote_player_clicked, &a);
-            }
-            // a bot goes at once; a human after a confirmation dialog (ConfirmKick). The build also destroys the
-            // row here; the lobby's echo removes it.
-            P_KICK_CLICK => {
-                let a = self.account_id().to_string();
-                if self.player.as_ref().is_some_and(|p| p.is_bot) {
-                    cx.emit(self, |c| &c.kick_player_clicked, &a);
-                    return;
-                }
-                self.pending_kick = a;
-                let d = Manager::show_dialog(
-                    cx,
-                    DialogParams {
-                        title: "REALLY KICK PLAYER?".into(),
-                        button_left_label: "OK".into(),
-                        button_right_label: "CANCEL".into(),
-                        ..DialogParams::default()
-                    },
-                );
-                let me = cx.w;
-                if let Some(dl) = cx.view.dialog(d) {
-                    dl.button_left_clicked().add(Handler { owner: me, id: P_KICK_CONFIRMED });
-                }
-            }
-            P_KICK_CONFIRMED => {
-                let a = std::mem::take(&mut self.pending_kick);
-                cx.emit(self, |c| &c.kick_player_clicked, &a);
-            }
-            P_DIFFICULTY => {
-                let Some((index, _)) = arg.downcast_ref::<(i32, String)>() else { return };
-                let Some(p) = self.player.clone() else { return };
-                let levels = [2, 3, 4, 5, EXPERT_DIFFICULTY];
-                let d = usize::try_from(*index).ok().and_then(|i| levels.get(i).copied()).unwrap_or(p.difficulty);
-                let a = (p.account_id, p.character, d, p.skin);
-                cx.emit(self, |c| &c.on_bot_settings_changed, &a);
-                let m = cx.view.tree().find_in(find(cx, "dropdownBotDifficulty"), "mainInteractor");
-                interactor::set_interactable(cx, m, false);
-            }
-            P_ICON_FOCUS | P_ICON_UNFOCUS => {
-                let w = find(cx, "WBP_Quadrilateral_126");
-                wd(cx, w).color = if id == P_ICON_FOCUS { EDIT_FOCUSED } else { EDIT_IDLE };
-            }
-            _ => {}
-        }
-    }
-}
-
-// ---------- WBP_CustomGameTeam ----------
-
-const T_KICK: u32 = 1;
-const T_SWITCH: u32 = 2;
-const T_BOT_SETTINGS: u32 = 3;
-const T_PROMOTE: u32 = 4;
-
-/// Deviation: a row or an empty slot `ROW_H` high with `ROW_GAP` under it, so a column of four sits above the
-/// chat; the build's are 135 pixels high at 1080p with 30 under them (its columns hold two).
-fn fit_cell(cx: &mut Cx<'_>, w: WidgetId) {
-    let sb = cx.view.tree().find_in(w, "SizeBox_0");
-    wd(cx, sb).h_override = ROW_H;
-    wd(cx, w).pad = Margin { l: 0.0, t: 0.0, r: 0.0, b: ROW_GAP };
-}
-
-/// The column `team`'s empty slots EmptySlot1.., in order.
-fn slots_of(cx: &Cx<'_>, team: WidgetId) -> Vec<WidgetId> {
-    let t = cx.view.tree();
-    (1..=LobbyStyle::FreeForAll.cap()).map_while(|n| t.find_opt(team, &format!("EmptySlot{n}"))).collect()
-}
-
-/// A team's column. The colour of TeamIndex -1 (the free-for-all column) comes from a Select without that case: the
-/// tree's colour stays. Unverified.
-#[derive(Debug, Default)]
-pub struct CustomGameTeam {
-    pub on_kick_player_clicked: Event<String>,
-    pub on_join_team_clicked: Event<(String, WidgetId)>,
-    pub on_bot_settings_change_requested: Event<(String, String, i32, String)>,
-    pub on_promote_new_leader_clicked: Event<String>,
-    pub cached_num_players: usize,
-    /// AvailableSlots: the lobby's free places, set by Populate (@5783) and read by every UpdateEmptySlotVisibility,
-    /// the calls without a count included (a team switch, a style picked).
-    cached_available: usize,
-    /// (account id, row).
-    players: Vec<(String, WidgetId)>,
-    context: String,
-    grid: Option<WidgetId>,
-}
-
-impl CustomGameTeam {
-    pub fn make(_cx: &mut Cx<'_>) -> Box<dyn Controller> {
-        Box::new(CustomGameTeam::default())
-    }
-
-    fn team_index(cx: &Cx<'_>) -> i32 {
-        super::controls::prop_f64(cx, "TeamIndex", 0.0) as i32
-    }
-
-    /// EmptySlot1..4, and the free-for-all column's EmptySlot5..8 (`as_grid`).
-    pub fn empty_slots(cx: &Cx<'_>) -> Vec<WidgetId> {
-        slots_of(cx, cx.w)
-    }
-
-    #[allow(clippy::too_many_arguments)] // populate: one parameter per field of the Lobby call.
-    pub fn populate(
-        &mut self,
-        cx: &mut Cx<'_>,
-        can_add_bots: bool,
-        leader_id: &str,
-        players: &[LobbyPlayer],
-        team_index: i32,
-        available_slots: usize,
-        facts: &Facts,
-    ) {
-        if team_index != -1 && team_index != Self::team_index(cx) {
-            return;
-        }
-        let gone: Vec<WidgetId> =
-            self.players.iter().filter(|(id, _)| !players.iter().any(|p| p.account_id == *id)).map(|x| x.1).collect();
-        for w in gone {
-            MenuView::discard(cx, w);
-        }
-        self.players.retain(|(id, _)| players.iter().any(|p| p.account_id == *id));
-        for p in players {
-            self.update_or_create_player_widget(cx, p, leader_id, facts);
-        }
-        self.cached_num_players = players.len();
-        self.update_empty_slot_visibility(cx, can_add_bots, Some(available_slots));
-    }
-
-    // bots are ready; a human is by the lobby's list (ReadyUsers; lobby_rules ready)
-    fn update_or_create_player_widget(&mut self, cx: &mut Cx<'_>, p: &LobbyPlayer, leader_id: &str, facts: &Facts) {
-        let swap = super::controls::prop_bool(cx, "SwapTeamsEnabled");
-        let ready = p.is_bot || facts.ready.contains(&p.account_id);
-        let bx = find(cx, "CustomGamePlayers");
-        if let Some(&(_, w)) = self.players.iter().find(|(id, _)| *id == p.account_id) {
-            // A row SwitchTo moved to the other column's box whose JoinTeam the lobby refused (a full team): the
-            // answer still has it here, so it comes back (the port's own: the build's answer to a refused JoinTeam
-            // is not decoded).
-            if cx.view.tree().widget(w).parent != Some(bx) {
-                cx.view.tree_mut().remove(w);
-                fit_cell(cx, w);
-                cx.view.tree_mut().add(bx, w);
-            }
-            let (p2, l2, f2) = (p.clone(), leader_id.to_string(), facts.as_row());
-            cx.visit::<CustomGamePlayer, _>(w, |c, cx| c.update_data(cx, p2, &l2, ready, swap, f2));
-            return;
-        }
-        let w = MenuView::create(cx, "WBP_CustomGamePlayer");
-        let (p2, l2, f2) = (p.clone(), leader_id.to_string(), facts.as_row());
-        cx.visit::<CustomGamePlayer, _>(w, |c, _| {
-            c.slot_is_empty = false;
-            c.player = Some(p2);
-            c.leader_id = l2;
-            c.is_ready = ready;
-            c.can_swap_teams = swap;
-            c.facts = f2;
-        });
-        self.players.push((p.account_id.clone(), w));
-        let ctx = self.context.clone();
-        cx.visit::<CustomGamePlayer, _>(w, |c, cx| c.update_context(cx, &ctx));
-        fit_cell(cx, w);
-        MenuView::add_child(cx, bx, w, None);
-        let me = cx.w;
-        cx.visit::<CustomGamePlayer, _>(w, |c, _| {
-            c.kick_player_clicked.add(Handler { owner: me, id: T_KICK });
-            c.switch_team_clicked.add(Handler { owner: me, id: T_SWITCH });
-            c.on_bot_settings_changed.add(Handler { owner: me, id: T_BOT_SETTINGS });
-            c.promote_player_clicked.add(Handler { owner: me, id: T_PROMOTE });
-        });
-    }
-
-    /// UpdateEmptySlotVisibility: the column's free places, at most the lobby's (`available`, kept as AvailableSlots;
-    /// None: the last one kept).
-    pub fn update_empty_slot_visibility(&mut self, cx: &mut Cx<'_>, can_add_bots: bool, available: Option<usize>) {
-        let available = available.unwrap_or(self.cached_available);
-        self.cached_available = available;
-        let max = super::controls::prop_f64(cx, "MaxPlayers", 2.0) as i64;
-        let open = (max - self.cached_num_players as i64).min(available as i64);
-        for (i, s) in Self::empty_slots(cx).into_iter().enumerate() {
-            fit_cell(cx, s);
-            wd(cx, s).vis = if open > i as i64 { Vis::Visible } else { Vis::Collapsed };
-            let b = cx.view.tree().find_in(cx.view.tree().find_in(s, "btn_InviteBot"), "UI_Interactor");
-            interactor::set_interactable(cx, b, can_add_bots);
-        }
-        self.place_cells(cx);
-    }
-
-    /// Deviation: the free-for-all column's rows and empty slots in two columns of two, as the two team columns hold
-    /// theirs, not the build's one column of four as wide as both (the port's own layout: room for the lobby's chat
-    /// under them). The box keeps the tree's name and place; the slots move into it.
-    pub fn as_grid(&mut self, cx: &mut Cx<'_>) {
-        let old = find(cx, "CustomGamePlayers");
-        let Some(parent) = cx.view.tree().widget(old).parent else { return };
-        let bundle = cx.view.bundle.clone();
-        let grid = cx.view.tree_mut().create_plain(&bundle, "UniformGridPanel", "CustomGamePlayers");
-        let (pad, ha, va, fill) = {
-            let o = cx.view.tree().widget(old);
-            (o.pad, o.h_align, o.v_align, o.fill)
-        };
-        let at = cx.view.tree().widget(parent).children.iter().position(|c| *c == old);
-        {
-            let g = wd(cx, grid);
-            g.pad = Margin { l: pad.l - GRID_GAP / 2.0, t: pad.t, r: pad.r - GRID_GAP / 2.0, b: pad.b };
-            g.h_align = ha;
-            g.v_align = va;
-            g.fill = fill;
-            g.slot_pad = Margin { l: GRID_GAP / 2.0, t: 0.0, r: GRID_GAP / 2.0, b: ROW_GAP };
-        }
-        MenuView::add_child(cx, parent, grid, at);
-        cx.view.tree_mut().remove(old);
-        for s in Self::empty_slots(cx) {
-            cx.view.tree_mut().add(grid, s);
-        }
-        // Deviation: the port's big matches have eight free-for-all places; the build's column has four slots, the
-        // others are made here like them.
-        let like = cx.view.tree().props(find(cx, "EmptySlot1")).clone();
-        for n in 5..=LobbyStyle::FreeForAll.cap() {
-            let s = MenuView::create(cx, "WBP_CustomGamePlayer");
-            if let Value::Object(m) = &like {
-                for (k, v) in m {
-                    cx.view.tree_mut().set_prop(s, k, v.clone());
-                }
-            }
-            wd(cx, s).name = format!("EmptySlot{n}");
-            cx.visit::<CustomGamePlayer, _>(s, |c, _| c.slot_is_empty = true);
-            MenuView::add_child(cx, grid, s, None);
-        }
-        self.grid = Some(grid);
-    }
-
-    /// The shown rows, then the shown empty slots, row by row.
-    fn place_cells(&self, cx: &mut Cx<'_>) {
-        if self.grid.is_none() {
-            return;
-        }
-        let mut cells: Vec<WidgetId> = self.players.iter().map(|p| p.1).collect();
-        cells.extend(Self::empty_slots(cx));
-        cells.retain(|w| cx.view.tree().widget(*w).vis != Vis::Collapsed);
-        for (i, w) in cells.into_iter().enumerate() {
-            let x = wd(cx, w);
-            x.row = (i / 2) as i32;
-            x.col = (i % 2) as i32;
-            x.h_align = HAlign::Fill;
-        }
-    }
-
-    pub fn update_context(&mut self, cx: &mut Cx<'_>, ctx: &str) {
-        self.context = ctx.to_string();
-        let mut all = Self::empty_slots(cx);
-        all.extend(self.players.iter().map(|p| p.1));
-        for w in all {
-            cx.visit::<CustomGamePlayer, _>(w, |c, cx| c.update_context(cx, ctx));
-        }
-    }
-}
-
-impl Controller for CustomGameTeam {
-    fn pre_construct(&mut self, cx: &mut Cx<'_>) {
-        let t = Self::team_index(cx);
-        let title = find(cx, "TeamTitle");
-        let team = t == 0 || t == 1;
-        {
-            let w = wd(cx, title);
-            w.text = if team { format!("Team {}", t + 1) } else { "Players".into() };
-            // Deviation: the free-for-all title keeps the teams' left space of 20; the build's (Left 0) has it flush
-            // against the bar's edge.
-            w.pad = Margin { l: 20.0, t: 10.0, r: 0.0, b: 10.0 };
-        }
-        if let Some(kind) = usize::try_from(t).ok().and_then(|t| [0u8, 1, 3, 4].get(t).copied()) {
-            let img = find(cx, "TeamColorImage");
-            let c = palette_entry(cx, kind);
-            wd(cx, img).color = c;
-        }
-    }
-
-    fn handle(&mut self, cx: &mut Cx<'_>, id: u32, arg: &dyn Any) {
-        match id {
-            T_KICK => {
-                if let Some(a) = arg.downcast_ref::<String>() {
-                    cx.emit(self, |c| &c.on_kick_player_clicked, a);
-                }
-            }
-            T_SWITCH => {
-                if let Some(a) = arg.downcast_ref::<(String, WidgetId)>() {
-                    cx.emit(self, |c| &c.on_join_team_clicked, a);
-                }
-            }
-            T_BOT_SETTINGS => {
-                if let Some(a) = arg.downcast_ref::<(String, String, i32, String)>() {
-                    cx.emit(self, |c| &c.on_bot_settings_change_requested, a);
-                }
-            }
-            T_PROMOTE => {
-                if let Some(a) = arg.downcast_ref::<String>() {
-                    cx.emit(self, |c| &c.on_promote_new_leader_clicked, a);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-// ---------- WBP_CustomGameMapThumbnail ----------
-
-/// A map of the lobby's rotation: display only (no click handler). Construct loads the soft MapData: the thumbnail
-/// (the label stays Collapsed as in the tree) and the name as the tip of its own UI_TooltipTarget, shown while the
-/// mouse is on the thumbnail.
-#[derive(Debug, Default)]
-pub struct CustomGameMapThumbnail {
-    pub map_data: Option<MapInfo>,
-    /// (the port's own) The leader's weather pick of the map: a second line of the tip (`weather_tip`).
-    pub weather: Weather,
-}
-
-/// (the port's own) A thumbnail's tip: the map's name, and under it the leader's weather pick when it is not the
-/// map's own.
-pub fn weather_tip(name: &str, weather: Weather) -> String {
-    let ix = |ids: &[&str], id: &str| ids.iter().position(|x| *x == id).unwrap_or(0);
-    let time = ix(&TimePick::ALL.map(TimePick::id), weather.time.id());
-    let sky = ix(&SkyPick::ALL.map(SkyPick::id), weather.sky.id());
-    match custom_text::weather_line(time, sky) {
-        line if line.is_empty() => name.to_string(),
-        line => format!(
-            "{name}
-{line}"
-        ),
-    }
-}
-
-impl CustomGameMapThumbnail {
-    pub fn make(_cx: &mut Cx<'_>) -> Box<dyn Controller> {
-        Box::new(CustomGameMapThumbnail::default())
-    }
-}
-
-impl Controller for CustomGameMapThumbnail {
-    fn on_initialized(&mut self, cx: &mut Cx<'_>) {
-        let fc = find(cx, "UI_FocusedCommon");
-        let i = find(cx, "UI_Interactor");
-        focus_frame(cx, fc, i);
-    }
-
-    fn construct(&mut self, cx: &mut Cx<'_>) {
-        let Some(m) = self.map_data.clone() else { return };
-        let label = find(cx, "mapLabel");
-        wd(cx, label).text = m.data.display_name.clone();
-        // @590-897: Offset (45, 45), Center
-        let tt = find(cx, "UI_TooltipTarget");
-        let name = weather_tip(&m.data.display_name, self.weather);
-        cx.visit::<TooltipTarget, _>(tt, |t, _| t.params = tooltip_params(&name, true, 45.0, 45.0, 10));
-        cx.view.load_texture(&m.data.texture); // SetBrushFromSoftTexture
-        let icon = find(cx, "mapIcon");
-        let w = wd(cx, icon);
-        w.tex = Some(m.data.texture.clone());
-        w.vis = Vis::Visible;
-    }
-}
-
 // ---------- WBP_CustomGame ----------
 
 /// The owner of the pictures the lobby holds ahead.
@@ -1007,7 +213,6 @@ const CLIP_BLEED: f64 = 16.0;
 const LOBBY_DROPS: [&str; 4] = ["UI_DropGameMode", "UI_DropRingouts", "UI_DropTime", "UI_DropMatches"];
 const LOBBY_TEAMS: [&str; 3] = ["WBP_CustomGameTeam", "WBP_CustomGameTeam_1", "WBP_CustomGameTeam_ffa"];
 const EXPERIMENTAL_MODAL: &str = "customGameExperimental";
-const WHEEL_MODAL: &str = "customGameWheel";
 const SETTINGS_MODAL: &str = "customGameSettings";
 
 const G_SUBMIT3: u32 = 1;
@@ -1026,7 +231,6 @@ const G_ROOM_SETTINGS: u32 = 13;
 const G_INVITED: u32 = 14;
 const G_KEY: u32 = 15;
 const G_MAPS_SELECTED: u32 = 16;
-const G_WHEEL: u32 = 18;
 /// The spectator block's Join Spectators / Join Players buttons and the slots' events.
 const G_JOIN_SPECTATORS: u32 = 19;
 const G_JOIN_PLAYERS: u32 = 20;
@@ -1037,6 +241,8 @@ const G_MAPS_CANCELED: u32 = 24;
 /// (the port's own) The name pencil beside the title, and the name box's answer.
 const G_GAME_NAME: u32 = 25;
 const G_NAME_ENTERED: u32 = 26;
+/// (the port's own) Winner Stays On's SIT OUT / JOIN THE LINE button.
+const G_SIT_OUT: u32 = 27;
 /// The Game target's keys of the two switch buttons' labels (spec 55 section 5).
 const KEY_JOIN_SPECTATORS: &str = "84F484F74EE15D116732858CAC064148";
 const KEY_JOIN_PLAYERS: &str = "1EA53EC9462B23A7BF042AAFCEA8B711";
@@ -1047,6 +253,8 @@ pub const SPECTATE_CLASS: &str = "UI_SpectatorPreMatch";
 const G_EYE: u32 = 17;
 /// The chat input's events (lobby_chat::H_*) arrive under these ids.
 const G_CHAT: u32 = 0x200;
+/// (the port's own) The space over the row of the third and fourth teams' columns.
+const MORE_TEAMS_GAP: f64 = 40.0;
 /// A team's events: `G_TEAM + team * 16 + kind`.
 const G_TEAM: u32 = 0x100;
 const K_KICK: u32 = 0;
@@ -1143,6 +351,31 @@ pub struct CustomGame {
     start_wait: Option<f64>,
     /// (the port's own) The maps and weather picks this page last sent (`sync_weathers` sends a list once).
     weathers_sent: Vec<(String, mvs_protocol::weather::Weather)>,
+    /// (the port's own) The third and fourth teams' columns (`add_team_columns`), the row under the first two
+    /// that holds them, and the space that keeps a third team's column at half the row.
+    more_teams: Vec<WidgetId>,
+    more_row: Option<WidgetId>,
+    more_rest: Option<WidgetId>,
+    /// (the port's own) Winner Stays On's SIT OUT button, and the menu time its stop ends (the lobby's `stop` as
+    /// it came, None: no stop) with the stop's words last shown.
+    sit_button: Option<WidgetId>,
+    stop_ends: Option<f64>,
+    stop_shown: Option<(String, String)>,
+    /// (the port's own) ErrorInfoText's own style, kept while the stop's next pair takes the invites line's.
+    error_style: Option<TextStyle>,
+}
+
+/// A TextBlock's look: colour, typeface, size, outline, capitals.
+type TextStyle = (Rgba, Option<String>, f64, f64, bool);
+
+fn text_style(cx: &Cx<'_>, w: WidgetId) -> TextStyle {
+    let x = cx.view.tree().widget(w);
+    (x.color, x.typeface.clone(), x.font_size, x.outline, x.upper)
+}
+
+fn set_text_style(cx: &mut Cx<'_>, w: WidgetId, s: TextStyle) {
+    let x = wd(cx, w);
+    (x.color, x.typeface, x.font_size, x.outline, x.upper) = s;
 }
 
 impl CustomGame {
@@ -1175,6 +408,13 @@ impl CustomGame {
             fade_in_owed: false,
             start_wait: None,
             weathers_sent: Vec::new(),
+            more_teams: Vec::new(),
+            more_row: None,
+            more_rest: None,
+            sit_button: None,
+            stop_ends: None,
+            stop_shown: None,
+            error_style: None,
         })
     }
 
@@ -1283,59 +523,6 @@ impl CustomGame {
             b.on_click.add(Handler { owner: me, id: click });
         });
         w
-    }
-
-    /// (the port's own) CHAOS WHEEL, a button of EXPERIMENTAL's kind beside it, the two in a row in
-    /// EXPERIMENTAL's slot (the column under the settings has no room for a second line): the wheel's page
-    /// (`wheel_page`).
-    fn add_wheel_button(cx: &mut Cx<'_>, reset: WidgetId) {
-        let (user, props, parent, at, pad, ha, va, fill) = {
-            let t = cx.view.tree();
-            let r = t.widget(reset);
-            let parent = r.parent;
-            let at = parent.and_then(|p| t.widget(p).children.iter().position(|c| *c == reset));
-            (
-                t.user_class(reset).map(str::to_string),
-                t.props(reset).clone(),
-                parent,
-                at,
-                r.pad,
-                r.h_align,
-                r.v_align,
-                r.fill,
-            )
-        };
-        let (Some(user), Some(parent)) = (user, parent) else { return };
-        let bundle = cx.view.bundle.clone();
-        let b = MenuView::create(cx, &user);
-        let row = {
-            let t = cx.view.tree_mut();
-            let row = t.create_plain(&bundle, "HorizontalBox", "ExperimentalButtons");
-            let w = t.widget_mut(row);
-            w.pad = pad;
-            w.h_align = ha;
-            w.v_align = va;
-            w.fill = fill;
-            t.insert(parent, row, at);
-            t.insert(row, reset, None);
-            let w = t.widget_mut(reset);
-            w.pad = Margin::default();
-            w.fill = 1.0;
-            if let Some(o) = props.as_object() {
-                // (its own tag: the interactor's id is the button's)
-                for (k, v) in o.iter().filter(|(k, _)| k.as_str() != "tag") {
-                    t.set_prop(b, k, v.clone());
-                }
-            }
-            let w = t.widget_mut(b);
-            w.name = "WheelSettingsButton".into();
-            w.pad = Margin { l: TOP_GAP, ..Margin::default() };
-            w.fill = 1.0;
-            w.v_align = va;
-            row
-        };
-        MenuView::add_child(cx, row, b, None);
-        cx.visit::<ButtonSecondary, _>(b, |x, cx| x.init(cx, custom_text::WHEEL_BUTTON));
     }
 
     fn add_code_button(&mut self, cx: &mut Cx<'_>) {
@@ -1569,8 +756,7 @@ impl CustomGame {
         if let Some(b) = self.code_view {
             wd(cx, b).vis = if has && !local { Vis::Visible } else { Vis::Collapsed };
         }
-        for i in 0..LOBBY_TEAMS.len() {
-            let team = Self::team(cx, i);
+        for team in self.columns(cx) {
             for slot in slots_of(cx, team) {
                 let b = cx.view.tree().find_in(slot, "btn_InvitePlayer");
                 let b = cx.view.tree().find_in(b, "UI_Interactor");
@@ -1852,13 +1038,13 @@ impl CustomGame {
         let i = Self::start_interactor(cx);
         let start = cx.view.manager.interactor(i).is_some_and(|s| s.get_interactable());
         let team = |t: &[LobbyPlayer]| t.iter().map(|p| p.account_id.as_str()).collect::<Vec<_>>().join(",");
+        let teams: Vec<String> = l.teams().iter().map(|t| format!("[{}]", team(t))).collect();
         format!(
-            "me={} leader={} style={} teams=[{}] [{}] ready=[{}] maps={} blockers={:?} can={} start_on={start}",
+            "me={} leader={} style={} teams={} ready=[{}] maps={} blockers={:?} can={} start_on={start}",
             l.my_id(),
             l.leader_id(),
             l.team_style().id(),
-            team(&l.teams()[0]),
-            team(&l.teams()[1]),
+            teams.join(" "),
             l.rules().ready.join(","),
             l.enabled_maps().len(),
             l.get_start_match_blockers(),
@@ -1875,8 +1061,219 @@ impl CustomGame {
         }
     }
 
+    /// (the port's own) A script's picture of a local lobby of `n` teams with `bots` bots (`LocalLobby::script_teams`).
+    pub fn script_teams(&mut self, n: u8, bots: usize, fighters: &[String], ring_outs: Option<u32>) {
+        if let Some(Lobby::Local(l)) = self.lobby.as_mut() {
+            l.script_teams(n, bots, fighters, ring_outs);
+        }
+    }
+
+    /// (the port's own) A script's change of one of the lobby's options, as the settings page makes it (a local
+    /// lobby or the leader's online one): a test run's way to the Teams, Winner Stays On and Friendly Fire rows.
+    pub fn script_option(&mut self, key: OptionKey, value: OptionValue) {
+        if let Some(l) = self.lobby.as_mut() {
+            l.set_option(key, value);
+        }
+    }
+
+    /// (the port's own) A script's match length, in seconds (any the host core takes: a short one ends an online test
+    /// match on its own, in step on every game).
+    pub fn script_duration(&mut self, sec: u32) {
+        if let Some(l) = self.lobby.as_mut() {
+            l.set_match_duration(sec);
+        }
+    }
+
+    /// (the port's own) A script's picture of Winner Stays On's stop (`LocalLobby::script_rotation`).
+    pub fn script_rotation(&mut self, names: &[String]) {
+        if let Some(Lobby::Local(l)) = self.lobby.as_mut() {
+            l.script_rotation(names);
+        }
+    }
+
     fn team(cx: &Cx<'_>, i: usize) -> WidgetId {
         find(cx, LOBBY_TEAMS[i])
+    }
+
+    /// The column of the lobby's team `t` (a third or fourth team's: `add_team_columns`).
+    fn column(&self, cx: &Cx<'_>, t: usize) -> WidgetId {
+        if t < 2 { Self::team(cx, t) } else { self.more_teams[t - 2] }
+    }
+
+    /// Every column: the two teams', the free-for-all one, the third and fourth teams'.
+    fn columns(&self, cx: &Cx<'_>) -> Vec<WidgetId> {
+        let mut all: Vec<WidgetId> = (0..LOBBY_TEAMS.len()).map(|i| Self::team(cx, i)).collect();
+        all.extend(&self.more_teams);
+        all
+    }
+
+    /// A column's events' index (`team_h`): the two teams' 0 and 1, the free-for-all column's 2, a third and fourth
+    /// team's 3 and 4; and back to the lobby's team (None: the free-for-all column).
+    fn event_index(t: usize) -> usize {
+        if t < 2 { t } else { t + 1 }
+    }
+
+    /// (the port's own) A row's switch: the next team after `from` with room (a Versus team takes its share of the lobby's 8), round the
+    /// columns; none has room: the next (the lobby refuses it and the row comes back).
+    pub fn switch_to(teams: &[Vec<LobbyPlayer>], from: usize) -> usize {
+        let n = teams.len().max(2);
+        (1..n)
+            .map(|i| (from + i) % n)
+            .find(|&t| teams.get(t).is_none_or(|t| t.len() < versus_cap(n)))
+            .unwrap_or((from + 1) % n)
+    }
+
+    fn team_of_event(e: usize) -> Option<usize> {
+        match e {
+            0 | 1 => Some(e),
+            2 => None,
+            e => Some(e - 1),
+        }
+    }
+
+    /// (the port's own) The third and fourth teams' columns, made like the second's (its instance's props, its
+    /// slot) with TeamIndex 2 and 3, in a row of their own under the first two (the first two's row's slot, the
+    /// first column's padding and the spacer between the two as the fourth's): every column keeps the width of
+    /// the build's two and its rows their size; the scroll box the rows are in scrolls when they pass its height.
+    /// Collapsed until the lobby has that many teams.
+    /// Deviation: the build's lobby has two team columns; the port's Versus takes up to four teams.
+    fn add_team_columns(&mut self, cx: &mut Cx<'_>) {
+        let (first, second) = (Self::team(cx, 0), Self::team(cx, 1));
+        let Some(row) = cx.view.tree().widget(second).parent else { return };
+        let Some(scroll) = cx.view.tree().widget(row).parent else { return };
+        let props = cx.view.tree().props(second).clone();
+        let gap = cx.view.tree().find_opt(row, "Spacer_103").map_or(0.0, |s| cx.view.tree().widget(s).brush_w);
+        let (fill, pad, h, v) = {
+            let x = cx.view.tree().widget(second);
+            (x.fill, x.pad, x.h_align, x.v_align)
+        };
+        let first_pad = cx.view.tree().widget(first).pad;
+        let more = lobby_chat::plain(cx, "HorizontalBox", "MoreTeamsRow", json!({}), json!({}), "ScrollBoxSlot");
+        {
+            let (rpad, rh, rv) = {
+                let r = cx.view.tree().widget(row);
+                (r.pad, r.h_align, r.v_align)
+            };
+            let x = wd(cx, more);
+            x.pad = Margin { t: rpad.t + MORE_TEAMS_GAP, ..rpad };
+            (x.h_align, x.v_align) = (rh, rv);
+            x.vis = Vis::Collapsed;
+        }
+        MenuView::add_child(cx, scroll, more, None);
+        let me = cx.w;
+        for t in 2..mvs_protocol::lobby_rules::MAX_TEAMS {
+            let w = MenuView::create(cx, "WBP_CustomGameTeam");
+            if let Value::Object(m) = &props {
+                for (k, v) in m {
+                    cx.view.tree_mut().set_prop(w, k, v.clone());
+                }
+            }
+            cx.view.tree_mut().set_prop(w, "TeamIndex", json!(t));
+            {
+                let x = wd(cx, w);
+                x.name = format!("WBP_CustomGameTeam_{t}");
+                (x.fill, x.h_align, x.v_align) = (fill, h, v);
+                x.pad = if t == 2 { first_pad } else { Margin { l: pad.l + gap, ..pad } };
+                x.vis = Vis::Collapsed;
+            }
+            MenuView::add_child(cx, more, w, None);
+            let e = Self::event_index(t);
+            cx.visit::<CustomGameTeam, _>(w, |c, _| {
+                c.on_kick_player_clicked.add(Handler { owner: me, id: team_h(e, K_KICK) });
+                c.on_promote_new_leader_clicked.add(Handler { owner: me, id: team_h(e, K_PROMOTE) });
+                c.on_bot_settings_change_requested.add(Handler { owner: me, id: team_h(e, K_BOT_SETTINGS) });
+                c.on_join_team_clicked.add(Handler { owner: me, id: team_h(e, K_SWITCH) });
+            });
+            for s in slots_of(cx, w) {
+                cx.visit::<CustomGamePlayer, _>(s, |p, _| {
+                    p.add_bot_dispatch.add(Handler { owner: me, id: team_h(e, K_ADD_BOT) });
+                    p.invite_player_clicked.add(Handler { owner: me, id: team_h(e, K_INVITE) });
+                });
+            }
+            self.more_teams.push(w);
+        }
+        // (three teams: the fourth's place kept empty)
+        let rest = lobby_chat::plain(cx, "Spacer", "MoreTeamsRest", json!({}), json!({}), "HorizontalBoxSlot");
+        {
+            let x = wd(cx, rest);
+            x.fill = fill;
+            x.pad = Margin { l: pad.l + gap, ..pad };
+            x.vis = Vis::Collapsed;
+        }
+        MenuView::add_child(cx, more, rest, None);
+        (self.more_row, self.more_rest) = (Some(more), Some(rest));
+    }
+
+    /// (the port's own) Winner Stays On's button in the top row: SIT OUT while the member is in the rotation, JOIN
+    /// THE LINE while it sits out; shown while the rule is on.
+    fn add_sit_button(&mut self, cx: &mut Cx<'_>) {
+        let b = self.top_button(cx, "LobbySitOutButton", custom_text::SIT_OUT, SETTINGS_ICON, 3, TOP_GAP, G_SIT_OUT);
+        // (a label alone: no icon)
+        cx.visit::<ButtonSecondary, _>(b, |b, cx| b.set_icon(cx, None));
+        self.sit_button = Some(b);
+    }
+
+    /// (the port's own) A state's stop: its end on the menu's clock, from the milliseconds the host core counts down
+    /// in each state (None: no stop).
+    fn take_stop(&mut self, cx: &Cx<'_>) {
+        self.stop_ends = self.lobby().rules().stop.as_ref().map(|s| cx.now() + f64::from(s.ms) / 1000.0);
+    }
+
+    /// The member sits out of the line now.
+    fn sits_out(&self) -> bool {
+        let l = self.lobby();
+        l.spectators().iter().any(|p| p.account_id == l.my_id() && p.sits_out)
+    }
+
+    /// (the port's own) Winner Stays On on the lobby screen: the SIT OUT button while the rule is on; in its stop,
+    /// the next pair over the Start button, whose label counts the stop down (no start of the leader's).
+    fn show_rotation(&mut self, cx: &mut Cx<'_>) {
+        let (on, stop) = {
+            let r = self.lobby().rules();
+            (r.options.rotation, r.stop.clone())
+        };
+        if let Some(b) = self.sit_button {
+            let label = if self.sits_out() { custom_text::JOIN_LINE } else { custom_text::SIT_OUT };
+            wd(cx, b).vis = if on { Vis::Visible } else { Vis::Collapsed };
+            cx.visit::<ButtonSecondary, _>(b, |b, cx| b.set_label(cx, label));
+        }
+        let Some(stop) = stop else {
+            if let Some(s) = self.error_style.take() {
+                let error = find(cx, "ErrorInfoText");
+                set_text_style(cx, error, s);
+            }
+            if self.stop_shown.take().is_some() {
+                self.stop_ends = None;
+                self.update_start_match_enabled(cx);
+                self.update_is_leader(cx);
+            }
+            return;
+        };
+        let name = |id: &str| self.lobby().rules().find(id).map_or_else(String::new, |p| p.username.clone());
+        let pair = match stop.pair.as_slice() {
+            [a, b] => custom_text::next_pair(&name(a), &name(b)),
+            _ => String::new(),
+        };
+        let left = self.stop_ends.map_or(0.0, |t| (t - cx.now()).max(0.0));
+        let count =
+            if left > 0.0 { custom_text::next_game_in(left.ceil() as u32) } else { custom_text::NEXT_GAME.into() };
+        if self.stop_shown.as_ref() == Some(&(pair.clone(), count.clone())) {
+            return;
+        }
+        // (the pair is news, not an error: the lobby's ordinary text, the invites line's, over the button)
+        let error = find(cx, "ErrorInfoText");
+        if self.error_style.is_none() {
+            self.error_style = Some(text_style(cx, error));
+            let plain = text_style(cx, find(cx, "CustomGamesLabel"));
+            set_text_style(cx, error, plain);
+        }
+        let w = wd(cx, error);
+        w.vis = Vis::SelfHitTestInvisible;
+        w.text.clone_from(&pair);
+        let b = find(cx, "Btn_StartMatch");
+        cx.visit::<ButtonMain, _>(b, |b, cx| b.set_label(cx, &count));
+        Self::set_start_interactable(cx, false);
+        self.stop_shown = Some((pair, count));
     }
 
     /// A leader request: the Start button off until the lobby's echo (update_start_match_enabled).
@@ -1898,6 +1295,7 @@ impl CustomGame {
                 self.update_is_leader(cx);
             }
             LobbyEvent::TeamsUpdated => {
+                self.take_stop(cx);
                 self.update_teams(cx);
                 self.update_start_match_enabled(cx);
             }
@@ -1906,7 +1304,7 @@ impl CustomGame {
                 self.update_ringouts(cx, Some(style == LobbyStyle::FreeForAll));
                 let d = Self::drop_menu(cx, "UI_DropGameMode");
                 cx.visit::<DropMenu, _>(d, |d, cx| d.set_active_by_id(cx, style.id()));
-                Self::apply_team_caps(cx);
+                self.apply_team_caps(cx);
                 self.update_teams(cx);
                 self.update_start_match_enabled(cx);
                 let ctx = self.base.context.clone();
@@ -1929,6 +1327,12 @@ impl CustomGame {
             LobbyEvent::OptionsUpdated => {
                 self.refresh_settings(cx);
                 self.update_ringouts(cx, None);
+                // (the port's own team count and Winner Stays On change the columns and the Start button)
+                self.take_stop(cx);
+                self.apply_team_caps(cx);
+                self.update_teams(cx);
+                self.update_start_match_enabled(cx);
+                self.update_is_leader(cx);
             }
             LobbyEvent::StartMatchFailed => self.start_failed(cx),
             // The match start. Every client's Matchmaking_HandleOnRematchStarted (PGI_MatchmakingHandler
@@ -2100,7 +1504,6 @@ impl CustomGame {
         for n in [
             "CancelCustomGameButton",
             "ResetToDefaultsButton",
-            "WheelSettingsButton",
             "SelectMapsButton",
             "Button_JoinSpectators",
             "Button_JoinPlayers",
@@ -2130,8 +1533,8 @@ impl CustomGame {
         for other in live(cx, "WBP_GlobalNav").into_iter().filter(|&o| o != nav) {
             cx.visit::<GlobalNav, _>(other, |n, _| n.refresh_context_paused = true);
         }
-        for i in 0..3 {
-            let t = Self::team(cx, i);
+        // (the third and fourth teams' columns too: a pad reaches only the interactors of the page's context)
+        for t in self.columns(cx) {
             cx.visit::<CustomGameTeam, _>(t, |t, cx| t.update_context(cx, ctx));
         }
         for w in self.spectator_slots.clone() {
@@ -2177,21 +1580,27 @@ impl CustomGame {
             self.lobby_mut().set_team_style(style);
         }
         self.update_ringouts(cx, Some(style == LobbyStyle::FreeForAll));
-        Self::apply_team_caps(cx);
+        self.apply_team_caps(cx);
     }
 
     /// The columns' MaxPlayers and every column's empty slots: on the drop's click and on every style the lobby
     /// applies (a member's lobby follows the leader's pick).
     /// Deviation: the port's big matches; the build's team columns take 2 (its 1 vs 1 had 1) and its free-for-all
-    /// column 4. Each column shows every place the lobby has, empty ones included.
-    fn apply_team_caps(cx: &mut Cx<'_>) {
-        for i in 0..3 {
-            let cap = if i < 2 { LobbyStyle::Versus.cap() } else { LobbyStyle::FreeForAll.cap() };
-            let t = Self::team(cx, i);
+    /// column 4. Each column shows every place its team can take, empty ones included: 4 a team of two, 2 a team
+    /// of three or four (`versus_cap`).
+    fn apply_team_caps(&self, cx: &mut Cx<'_>) {
+        let cap = versus_cap(self.lobby().teams().len());
+        // (the third and fourth teams' columns are named after the row's own: `add_team_columns`)
+        let more: Vec<WidgetId> =
+            (2..4).filter_map(|t| cx.view.tree().find_opt(cx.w, &format!("WBP_CustomGameTeam_{t}"))).collect();
+        let all: Vec<(WidgetId, usize)> = (0..3)
+            .map(|i| (Self::team(cx, i), if i < 2 { cap } else { LobbyStyle::FreeForAll.cap() }))
+            .chain(more.into_iter().map(|w| (w, cap)))
+            .collect();
+        for &(t, cap) in &all {
             cx.view.tree_mut().set_prop(t, "MaxPlayers", json!(cap));
         }
-        for i in 0..3 {
-            let t = Self::team(cx, i);
+        for &(t, _) in &all {
             cx.visit::<CustomGameTeam, _>(t, |t, cx| t.update_empty_slot_visibility(cx, false, None));
         }
     }
@@ -2229,7 +1638,6 @@ impl CustomGame {
         // (the experimental settings button is every member's: custom_settings greys the rows of one who does not
         // lead)
         set_vis(cx, "ResetToDefaultsButton", Vis::SelfHitTestInvisible);
-        set_vis(cx, "WheelSettingsButton", Vis::SelfHitTestInvisible);
         let label = if leader { "Start Match".to_string() } else { self.ready_label() };
         let b = find(cx, "Btn_StartMatch");
         cx.visit::<ButtonMain, _>(b, |b, cx| b.set_label(cx, &label));
@@ -2257,23 +1665,35 @@ impl CustomGame {
             (
                 l.team_style() == LobbyStyle::FreeForAll,
                 l.am_i_leader(),
-                l.get_available_player_slot_count(),
+                // (the port's own) Winner Stays On's seats take nobody but the line's: no empty slot
+                if l.rules().options.rotation { 0 } else { l.get_available_player_slot_count() },
                 l.leader_id().to_string(),
                 l.players().into_iter().cloned().collect::<Vec<_>>(),
-                l.teams().clone(),
+                l.teams().to_vec(),
             )
         };
-        let (t0, t1, tf) = (Self::team(cx, 0), Self::team(cx, 1), Self::team(cx, 2));
-        wd(cx, t0).vis = if ffa { Vis::Collapsed } else { Vis::Visible };
-        wd(cx, t1).vis = if ffa { Vis::Collapsed } else { Vis::Visible };
+        let tf = Self::team(cx, 2);
         wd(cx, tf).vis = if ffa { Vis::Visible } else { Vis::Collapsed };
+        // (a column a team: the port's own third and fourth teams' in the row under the build's two)
+        let more = !ffa && teams.len() > 2;
+        if let (Some(row), Some(rest)) = (self.more_row, self.more_rest) {
+            wd(cx, row).vis = if more { Vis::SelfHitTestInvisible } else { Vis::Collapsed };
+            wd(cx, rest).vis = if more && teams.len() == 3 { Vis::Visible } else { Vis::Collapsed };
+        }
+        for t in 0..2 + self.more_teams.len() {
+            let c = self.column(cx, t);
+            let shown = !ffa && t < teams.len();
+            wd(cx, c).vis = if shown { Vis::Visible } else { Vis::Collapsed };
+            if shown {
+                let (team, i) = (&teams[t], i32::try_from(t).expect("a team"));
+                cx.visit::<CustomGameTeam, _>(c, |c, cx| c.populate(cx, leader, &leader_id, team, i, slots, &facts));
+            }
+        }
         if ffa {
             cx.visit::<CustomGameTeam, _>(tf, |t, cx| t.populate(cx, leader, &leader_id, &players, -1, slots, &facts));
-        } else {
-            cx.visit::<CustomGameTeam, _>(t0, |t, cx| t.populate(cx, leader, &leader_id, &teams[0], 0, slots, &facts));
-            cx.visit::<CustomGameTeam, _>(t1, |t, cx| t.populate(cx, leader, &leader_id, &teams[1], 1, slots, &facts));
         }
         self.update_spectators(cx);
+        self.show_rotation(cx);
         let ctx = self.base.context.clone();
         self.update_context(cx, &ctx);
     }
@@ -2441,6 +1861,11 @@ impl CustomGame {
 
     /// The last blocker of the list is the one shown.
     fn update_start_match_enabled(&mut self, cx: &mut Cx<'_>) {
+        // (Winner Stays On's stop: its own words over the Start button, `show_rotation`)
+        if self.lobby().rules().stop.is_some() {
+            self.stop_shown = None;
+            return self.show_rotation(cx);
+        }
         let (leader, ready_button) = (self.lobby().am_i_leader(), self.lobby().has_ready_button());
         let (blockers, can) = (self.start_blockers(cx), self.can_start(cx));
         if leader {
@@ -2587,7 +2012,7 @@ impl CustomGame {
         let r = self.lobby().rules();
         let style = match r.team_style {
             LobbyStyle::FreeForAll => custom_text::RULES_FFA.to_string(),
-            LobbyStyle::Versus => format!("{} vs {}", r.teams[0].len().max(1), r.teams[1].len().max(1)),
+            LobbyStyle::Versus => r.teams.iter().map(|t| t.len().max(1).to_string()).collect::<Vec<_>>().join(" vs "),
         };
         let ringouts = custom_text::ringouts(r.num_ringouts_for_win as i32);
         let time = custom_text::minutes((r.match_duration / 60) as i32);
@@ -2605,7 +2030,7 @@ impl CustomGame {
             LobbyStyle::Versus => 1,
             LobbyStyle::FreeForAll => 2,
         };
-        LobbyView { leader: l.am_i_leader(), team_style: art, options: *l.options() }
+        LobbyView { leader: l.am_i_leader(), team_style: art, options: *l.options(), online: l.online() }
     }
 
     fn show_settings(&mut self, cx: &mut Cx<'_>, id: &str, page: SettingsPage) {
@@ -2621,7 +2046,7 @@ impl CustomGame {
     /// The settings modals' rows again (an options change, a new leader).
     fn refresh_settings(&mut self, cx: &mut Cx<'_>) {
         let view = self.lobby_view();
-        for id in [SETTINGS_MODAL, EXPERIMENTAL_MODAL, WHEEL_MODAL] {
+        for id in [SETTINGS_MODAL, EXPERIMENTAL_MODAL] {
             if let Some(w) = cx.view.manager.get_modal(id) {
                 cx.visit::<CustomGameSettings, _>(w, |s, cx| s.refresh(cx, Some(view)));
             }
@@ -2716,13 +2141,13 @@ impl CustomGame {
             // slots without the bot buttons; Btn_StartMatch off, with no ToggleLoading (the cover is for kick,
             // promote, the bots and the Join buttons). The row stays in the old column's rows: at the echo that
             // column removes it and the new one makes its own. The free-for-all column's rows have no handler here.
+            // (the port's own) of three or four teams, the next team's column (the last's: the first's)
             K_SWITCH => {
                 let Some((id, row)) = arg.downcast_ref::<(String, WidgetId)>() else { return };
-                if team > 1 {
-                    return;
-                }
-                self.lobby_mut().join_team(id, 1 - team);
-                let (this, other) = (Self::team(cx, team), Self::team(cx, 1 - team));
+                let Some(from) = Self::team_of_event(team) else { return };
+                let to = Self::switch_to(self.lobby().teams(), from);
+                self.lobby_mut().join_team(id, to);
+                let (this, other) = (self.column(cx, from), self.column(cx, to));
                 cx.view.tree_mut().remove(*row);
                 fit_cell(cx, *row);
                 let bx = cx.view.tree().find_in(other, "CustomGamePlayers");
@@ -2740,7 +2165,8 @@ impl CustomGame {
             K_ADD_BOT => {
                 if let Some((character, skin)) = arg.downcast_ref::<(String, String)>() {
                     Self::action(cx);
-                    self.lobby_mut().add_bot(team.min(1), character, skin, 4);
+                    // (the free-for-all column's: the second team's list, as the build's)
+                    self.lobby_mut().add_bot(Self::team_of_event(team).unwrap_or(1), character, skin, 4);
                 }
             }
             K_INVITE if !self.local() => self.show_invite_dialog(cx, false),
@@ -2783,7 +2209,6 @@ impl Modal for CustomGame {
         cx.visit::<ToggleSwitch, _>(h, |t, _| t.on_toggle_changed.add(Handler { owner: me, id: G_HAZARDS }));
         for (n, id) in [
             ("ResetToDefaultsButton", G_EXPERIMENTAL),
-            ("WheelSettingsButton", G_WHEEL),
             ("CancelCustomGameButton", G_LEAVE),
             ("SelectMapsButton", G_SELECT_MAPS),
         ] {
@@ -2818,9 +2243,11 @@ impl Modal for CustomGame {
                 });
             }
         }
+        self.add_team_columns(cx);
         self.add_code_button(cx);
         self.add_code_view(cx);
         self.add_settings_button(cx);
+        self.add_sit_button(cx);
         self.add_name_button(cx);
         self.add_link_line(cx);
         self.show_link(cx);
@@ -2866,7 +2293,6 @@ impl Controller for CustomGame {
         cx.visit::<CustomGameTeam, _>(ffa, |t, cx| t.as_grid(cx));
         let reset = find(cx, "ResetToDefaultsButton");
         cx.visit::<ButtonSecondary, _>(reset, |b, cx| b.init(cx, custom_text::EXPERIMENTAL_BUTTON));
-        Self::add_wheel_button(cx, reset);
         let sb = find(cx, "scrollContainer");
         cx.view.manager.register_scrollbox(sb);
         // Deviation: both scroll boxes clip to their bounds as the build's do, but their content (the inputs, the team
@@ -2964,6 +2390,9 @@ impl Controller for CustomGame {
         self.fade_back_in(cx);
         self.show_link(cx);
         self.show_title(cx);
+        if self.stop_ends.is_some() {
+            self.show_rotation(cx);
+        }
         if let Some(mut c) = self.chat.take() {
             c.tick(cx, dt);
             self.chat = Some(c);
@@ -2978,7 +2407,6 @@ impl Controller for CustomGame {
         // (the lobby's settings go with it)
         Manager::dismiss_modal(cx, SETTINGS_MODAL);
         Manager::dismiss_modal(cx, EXPERIMENTAL_MODAL);
-        Manager::dismiss_modal(cx, WHEEL_MODAL);
         Manager::dismiss_modal(cx, NAME_MODAL);
         let me = cx.w;
         cx.view.manager.on_key_input.remove(Handler { owner: me, id: G_KEY });
@@ -3057,7 +2485,6 @@ impl Controller for CustomGame {
                 self.lobby_mut().set_allow_hazards(on);
             }
             G_EXPERIMENTAL => self.show_settings(cx, EXPERIMENTAL_MODAL, experimental_page()),
-            G_WHEEL => self.show_settings(cx, WHEEL_MODAL, wheel_page()),
             G_LEAVE => self.leave(cx),
             G_LEAVE_CONFIRMED => {
                 let id = self.base.modal_id.clone();
@@ -3138,16 +2565,26 @@ impl Controller for CustomGame {
                 }
             }
             G_START => self.start_clicked(cx),
+            G_SIT_OUT => {
+                let on = !self.sits_out();
+                self.lobby_mut().sit_out(on);
+            }
             G_OPTION => {
                 if let Some((key, value)) = arg.downcast_ref::<super::custom_settings::OptionRequest>()
                     && let Some(l) = self.lobby.as_mut()
                 {
+                    // (the port's own) Winner Stays On turned on in a lobby that does not hold it: why, and no request
+                    if (*key, *value) == (OptionKey::Rotation, OptionValue::Bool(true)) && !l.rules().can_rotate() {
+                        Self::note(cx, custom_text::WINNER_STAYS_ON, custom_text::ROTATION_NEEDS);
+                        self.refresh_settings(cx);
+                        return;
+                    }
                     l.set_option(*key, *value);
                 }
             }
             id if id >= G_TEAM => {
-                let (team, kind) = (((id - G_TEAM) / 16) as usize, (id - G_TEAM) % 16);
-                self.on_team_event(cx, team, kind, arg);
+                let (e, kind) = (((id - G_TEAM) / 16) as usize, (id - G_TEAM) % 16);
+                self.on_team_event(cx, e, kind, arg);
             }
             _ => {}
         }
@@ -3205,5 +2642,27 @@ mod weather_tip_tests {
         assert_eq!(weather_tip("Court", Weather::new(TimePick::Night, SkyPick::Rain)), "Court\nNight, Rain");
         assert_eq!(weather_tip("Court", Weather::new(TimePick::Default, SkyPick::Snow)), "Court\nSnow");
         assert_eq!(weather_tip("Court", Weather::new(TimePick::Sunset, SkyPick::Default)), "Court\nSunset");
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    fn team(n: usize) -> Vec<LobbyPlayer> {
+        (0..n).map(|i| LobbyPlayer { account_id: format!("p{i}"), ..LobbyPlayer::default() }).collect()
+    }
+
+    #[test]
+    fn a_switch_goes_to_the_next_team_with_room() {
+        // two teams: the other, full or not (a full one refuses it)
+        assert_eq!(CustomGame::switch_to(&[team(1), team(1)], 1), 0);
+        assert_eq!(CustomGame::switch_to(&[team(1), team(4)], 0), 1);
+        // four: the full second team is passed over, round the columns
+        let teams = [team(1), team(4), team(1), team(1)];
+        assert_eq!(CustomGame::switch_to(&teams, 0), 2);
+        assert_eq!(CustomGame::switch_to(&teams, 3), 0);
+        let teams = [team(1), team(4), team(4), team(4)];
+        assert_eq!(CustomGame::switch_to(&teams, 0), 1, "none has room: the next");
     }
 }

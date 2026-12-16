@@ -1,0 +1,62 @@
+# Follows upstream: when Toxcious/mvs-classic has a release this add-on lacks, merge its tag into main, build the
+# add-on and release it. Players' launchers then install it by themselves. A merge conflict or a build error fails
+# the run (GitHub mails the owner) and publishes nothing.
+name: addon update
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: addon-update
+
+jobs:
+  update:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find the upstream release
+        id: upstream
+        shell: pwsh
+        run: |
+          $tag = gh api repos/Toxcious/mvs-classic/releases/latest --jq .tag_name
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Unexpected upstream tag: $tag" }
+          $have = gh release list --repo $env:GITHUB_REPOSITORY --limit 100 --json tagName --jq '.[].tagName'
+          $new = -not ($have -like "addon-$($tag.Substring(1))-*")
+          "tag=$tag`nnew=$($new.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+
+      - name: Merge it
+        if: steps.upstream.outputs.new == 'true'
+        shell: pwsh
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --no-tags https://github.com/Toxcious/mvs-classic.git "refs/tags/${{ steps.upstream.outputs.tag }}"
+          git merge --no-edit FETCH_HEAD
+          if ($LASTEXITCODE) { throw 'The new version collides with the mods; merge it by hand.' }
+
+      - name: Build
+        if: steps.upstream.outputs.new == 'true'
+        shell: pwsh
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          ./tools/drop-addon/package.ps1 -Tag "addon-$('${{ steps.upstream.outputs.tag }}'.Substring(1))-auto.1"
+
+      - name: Publish
+        if: steps.upstream.outputs.new == 'true'
+        shell: pwsh
+        run: |
+          $version = '${{ steps.upstream.outputs.tag }}'.Substring(1)
+          git push origin HEAD:main
+          if ($LASTEXITCODE) { throw 'Could not push the merge.' }
+          gh release create "addon-$version-auto.1" (Get-ChildItem dist/*.zip*) --target (git rev-parse HEAD) `
+            --title "Classic Mod Installer for MVS Classic $version" `
+            --notes "Built from upstream v$version. Installed add-ons update themselves."

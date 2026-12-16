@@ -207,8 +207,10 @@ fn slam_hits(w: &mut World, f: FighterId, b: BuffRef) {
     for o in match_fighters(w) {
         let oid = w.fighter(o).id;
         let listed = slam(w, b).is_some_and(|e| e.hits.contains(&oid));
+        // (the slam's buff actor has no team test: DamageAndLaunch's CanBeHitBy, folded here, the Friendly Fire
+        // rule's)
         if o == f
-            || w.fighter(o).team.team == team
+            || !crate::combat::phases::can_be_hit_by(w, team, Some(f), o)
             || !alive(w, o)
             || crate::combat::phases::no_hit_by(w, f, o)
             || listed
@@ -445,8 +447,10 @@ fn block_timer(w: &mut World, f: FighterId, b: BuffRef) -> bool {
 // ShaggySandwichProjectile's root Capsule, profile ProjectileNavNoPlatform, blocks WorldDynamic
 // where its cooked array says Ignore, so the shield meets the sandwich.
 // A body whose object type is a custom channel past Item is taken as not met (the profile leaves those at their
-// channel default). Items (ItemActorParent: no SpawnedActorParent for the overlap's cast @2157) are not tested:
-// shield_step goes through the World's projectiles alone.
+// channel default).
+// Not ported: the thrown items, world actors and portals against this box (ShieldHooks::others false: shield_step
+// meets them for WW_ShieldActor's ProjectileDestructible box only); OverlapAllDynamic meets other components of
+// theirs than the HitBox-type ones, not read.
 
 /// `EVADE_MEETS`: the object types OverlapAllDynamic overlaps (WorldStatic, WorldDynamic, Pawn, PhysicsBody, Vehicle,
 /// Destructible, Item).
@@ -535,7 +539,7 @@ fn evade_block_visuals(w: &mut World, id: ActorId, x: Real, y: Real) {
 
 /// The evade shield's [`ShieldHooks`].
 pub const EVADE: ShieldHooks =
-    ShieldHooks { meets: evade_meets, meets_comp: evade_meets_comp, block_visuals: evade_block_visuals };
+    ShieldHooks { meets: evade_meets, meets_comp: evade_meets_comp, block_visuals: evade_block_visuals, others: false };
 
 /// CompSpawnActor(WW_EvadeProjectileBlock_C) @948: a spawn request the world's spawn pass takes in the same frame as a
 /// notify's (the kind's spawn below, add_actor with the owner's charge values and grant_actor_buffs). AttachToActor and

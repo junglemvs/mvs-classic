@@ -58,7 +58,7 @@ impl Core {
         if !cos.is_empty() && peers.iter().chain(watchers.iter().flatten()).all(|&k| self.c(k).cos == cos) {
             mvs_protocol::mods::allow(&mut setup);
         }
-        let count = mvs_protocol::setup::team_count(setup.team_style, setup.players.len());
+        let count = setup.team_count();
         let teams = setup
             .players
             .iter()
@@ -103,6 +103,8 @@ impl Core {
             Some(r) => 1 + r.int(0x7fff_ffff - 1),
             None => u32::try_from(self.rand.int(1, 0x7fff_ffff)).expect("below 2^31"),
         };
+        // (a Winner Stays On match waits for its result with no vote)
+        let vote = lobby && set.is_some_and(|p| self.pms.get(&p).is_some_and(|p| !p.rotation));
         for &k in peers {
             let c = self.cm(k);
             c.match_id = Some(id);
@@ -120,7 +122,7 @@ impl Core {
                 weather: (!weather.is_default()).then_some(weather),
                 watcher: None,
                 highlights,
-                vote: lobby && set.is_some(),
+                vote,
             };
             self.send(k, &ServerMessage::MatchStart(msg));
         }
@@ -444,6 +446,11 @@ impl Core {
         });
         self.leave_match(k, why);
         if quit {
+            // (the port's own) a leave while the match is played, no result sent (lobby.rs `rotation_over`)
+            let slot = self.c(k).slot;
+            if let Some(p) = self.c(k).pm.and_then(|p| self.pms.get_mut(&p)) {
+                p.quit.insert(slot);
+            }
             self.leave_pre_match(k);
         }
     }
@@ -697,6 +704,10 @@ impl Core {
         let line = format!("DESYNC reported by {} {} apps {}", c.name, utf16_slice(data, 300), apps.join(" "));
         let slot = slot_u32(c.slot);
         self.log(&line);
+        // (the port's own) its record has no agreed result: a Winner Stays On rotation keeps both seats
+        if let Some(p) = self.match_ref(m).pm.and_then(|p| self.pms.get_mut(&p)) {
+            p.desync = true;
+        }
         for p in peers {
             if p != k {
                 self.send(p, &ServerMessage::MatchDesync { slot });

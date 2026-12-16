@@ -18,6 +18,12 @@ pub fn team_count(style: TeamStyle, players: usize) -> u32 {
     if style == FREE_FOR_ALL { u32::try_from(players.clamp(4, crate::match_wire::MAX_SLOTS)).unwrap_or(4) } else { 2 }
 }
 
+/// (the port's own) The match's team count where the set-up may name it (`MatchSetupWire::teams`, 3 or 4 teams of a
+/// custom game): that count, else the style's (`team_count`).
+pub fn match_team_count(style: TeamStyle, players: usize, teams: Option<u32>) -> u32 {
+    teams.unwrap_or_else(|| team_count(style, players))
+}
+
 /// A player of the match. `difficulty`: a bot's lobby choice, 0 VeryEasy .. 3 Hard (MatchPlayerData BotBehavior
 /// 2..5), 4 the port's own Expert; `character` a roster name (absent: the default one); `team`, `start` and `starting_damage` the Lab's slots'
 /// own values (TrainGameMode.PopulateMatchPlayerData); `perks` MatchPlayerData.AssignPerks' SelectedPerks in slot
@@ -159,9 +165,29 @@ pub struct MatchSetupWire {
     pub mutators: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wheel: Option<WheelWire>,
+    /// (the port's own) The experimental Parry rule (absent: off).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parry: bool,
+    /// (the port's own) The match's team count where it is not the style's (absent: the style's): 3 or 4 teams of
+    /// a custom game, each player's `team` named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teams: Option<u32>,
+    /// (the port's own) The experimental Friendly Fire rule (absent: off): the build's FriendlyFire on every fighter.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub friendly_fire: bool,
+    /// (the port's own) The dodge meter's rules (absent: the beta's).
+    #[serde(default, skip_serializing_if = "crate::lobby_rules::DodgeOptions::is_default")]
+    pub dodge: crate::lobby_rules::DodgeOptions,
     /// The match's spectators, in watcher-index order (none: absent). A spectator has no slot of the match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spectators: Vec<SpectatorWire>,
+}
+
+impl MatchSetupWire {
+    /// The match's team count (`match_team_count`).
+    pub fn team_count(&self) -> u32 {
+        match_team_count(self.team_style, self.players.len(), self.teams)
+    }
 }
 
 /// A spectator of a match: its account and the name the HUD and results show.

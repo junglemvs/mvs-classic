@@ -422,7 +422,7 @@ fn match_frame(
     fx: bool,
     stage: Option<&str>,
 ) -> Result<Held, String> {
-    let path = mvs_sim_trace::run::default_traces().join(format!("{name}.trace"));
+    let path = mvs_sim_trace::run::shown_trace(name)?;
     let mut trace = mvs_trace::Trace::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     mvs_sim_trace::drawn_with_cast(&mut trace.header.setup);
     let own = trace.header.stage.as_deref().unwrap_or(mvs_sim_trace::TRACE_STAGE);
@@ -980,7 +980,7 @@ fn grow_run(args: &Args, name: &str, until: u32) -> Result<(), String> {
     let assets = Assets::open(mvs_store::Store::open(&args.store).map_err(|x| e(&x))?, &gpu).map_err(|x| e(&x))?;
     let mut r = Renderer::new(gpu, assets, args.size).map_err(|x| e(&x))?;
     r.passes = Passes::ALL;
-    let path = mvs_sim_trace::run::default_traces().join(format!("{name}.trace"));
+    let path = mvs_sim_trace::run::shown_trace(name)?;
     let trace = mvs_trace::Trace::read(&path).map_err(|x| format!("{}: {x}", path.display()))?;
     let (mut w, book) = mvs_sim_trace::world_for(&trace.header, &st)?;
     let mut poser = ViewPoser::new(&st, &w).map_err(|x| e(&x))?;
@@ -1066,6 +1066,10 @@ fn grow_run(args: &Args, name: &str, until: u32) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args().skip(1).any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     // (DXVK-native's settings, before any thread: the device reads them)
     mvs_d3d::set_linux_wsi();
     let go = |a: Args| match &a.source {

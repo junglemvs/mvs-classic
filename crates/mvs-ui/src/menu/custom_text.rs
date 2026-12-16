@@ -8,6 +8,16 @@ pub const BLOCKER_NO_BIG_MAP: &str = "Too many players for selected maps";
 /// The custom lobby's start blocker while every human is a spectator: a match of bots alone has nobody to play it.
 pub const BLOCKER_NO_PLAYER: &str = "At least one player must be in the match";
 
+/// The welcome screen's announcement (`widgets::welcome`), in the place of the build's own: its title and its
+/// paragraphs.
+pub const ANNOUNCEMENT_TITLE: &str = "MultiVersus Has Returned in All Its Glory!";
+pub const ANNOUNCEMENT_BODY: [&str; 4] = [
+    "The MultiVersus experience you know and love is finally back! After everything the game has been through, MVS Classic brings back the version that started it all: the original Open Beta, restored so you can play MultiVersus the way it was meant to be played.",
+    "MVS Classic goes back to June 25, 2023. It is built around the final Open Beta patch, from before the original game was taken offline and relaunched in 2024 with significant changes. From the original gameplay mechanics and character movesets to the overall feel of combat, everything that made the Open Beta so special is being brought back.",
+    "MVS Classic is an unofficial fan project, built by a single fan for the community. I made it out of passion for the game, to preserve what made the Open Beta special and to give players another chance to enjoy the MultiVersus they know and love. This project is not affiliated with, endorsed by, or associated with Warner Bros. Games or Player First Games in any way.",
+    "The wait is over. Welcome back to the MultiVerse!",
+];
+
 /// The home screen's news (`widgets::promo::local_promotions`), each drawn on one of the beta's own news pages
 /// (`promo::NewsPage`): a card's title, then its page's words. The holidays' note names the Classic page's Christmas
 /// Decorations row; it is rich text, `<callout>` the beta's yellow callout style.
@@ -44,14 +54,56 @@ pub const EXPERIMENTAL_TITLE: &str = "Experimental";
 pub const STOCK_MODE: &str = "Stock Mode";
 pub const KO_CAM: &str = "KO Cam";
 pub const PLAY_OF_THE_MATCH: &str = "Play of the Match";
+pub const PARRY: &str = "Parry";
+/// The Experimental page's Match rows of more teams, Winner Stays On and Friendly Fire.
+pub const TEAMS: &str = "Teams";
+pub const WINNER_STAYS_ON: &str = "Winner Stays On";
+pub const FRIENDLY_FIRE: &str = "Friendly Fire";
+/// Winner Stays On on the lobby screen: the button that steps out of the line or back in, the next pair, and the
+/// stop's count on the Start button.
+pub const SIT_OUT: &str = "SIT OUT";
+pub const JOIN_LINE: &str = "JOIN THE LINE";
+pub fn next_pair(a: &str, b: &str) -> String {
+    format!("Next: {a} vs {b}")
+}
+pub fn next_game_in(seconds: u32) -> String {
+    format!("Next Game in {seconds}")
+}
+pub const NEXT_GAME: &str = "Next Game";
+/// The results screen of a Winner Stays On match: the label of the line behind the next pair (`results_next`).
+pub const IN_LINE: &str = "In line:";
+/// Why Winner Stays On did not turn on.
+pub const ROTATION_NEEDS: &str = "Needs a 1 vs 1 of two players with at least one spectator waiting.";
+/// The dodge meter's rows (custom_settings `dodge_rows`): the switch and its choices.
+pub const DODGE_METER: &str = "Dodge Meter";
+pub const DODGE_BETA: &str = "Beta";
+pub const DODGE_CUSTOM: &str = "Custom";
+pub const DODGES: &str = "Dodges";
+pub const DODGE_RECHARGE: &str = "Recharge Speed";
+pub const DODGE_ON_HITS: &str = "Recharge on Hits";
+pub const DODGE_INVULNERABILITY: &str = "Invulnerability";
+pub const DODGE_FADES: &str = "Fades";
+pub const DODGE_STEADY: &str = "Steady";
+/// The refill rates, in `DodgeOptions::recharge`'s order.
+pub const DODGE_RATES: [&str; 5] = ["None", "Slow", "Normal", "Fast", "Very Fast"];
+/// A dodge count's name: Unlimited for 0, the beta's marked.
+pub fn dodge_count(n: u8, beta: u8) -> String {
+    match n {
+        0 => "Unlimited".into(),
+        n if n == beta => format!("{n} (Beta)"),
+        n => n.to_string(),
+    }
+}
 pub const CHAOS_WHEEL: &str = "Chaos Wheel";
-/// The custom lobby's button of the Chaos Wheel's page, and the page's rows.
-pub const WHEEL_BUTTON: &str = "CHAOS WHEEL";
+/// The Experimental page's sections (custom_settings `Section`; Mutators is `MUTATOR`).
+pub const SECTION_DEFENSE: &str = "Defense";
+pub const SECTION_MATCH: &str = "Match";
+/// The Chaos Wheel page's rows.
 pub const WHEEL_TIME: &str = "Time per Change";
 pub const WHEEL_WARNING: &str = "Warning";
 pub const WHEEL_EVENTS: &str = "Chaos Events";
 pub const WHEEL_TWO: &str = "Two at Once";
-pub const WHEEL_POOL: &str = "Mutators";
+pub const WHEEL_POOL: &str = "Pool";
 /// The pool's quick picks.
 pub const POOL_ALL: &str = "All";
 pub const POOL_MILD: &str = "Mild Only";
@@ -154,6 +206,7 @@ pub fn wheel_name(key: &str) -> &'static str {
         "Chaos_Underdog" => "Underdog",
         "Chaos_HotPotato" => "Hot Potato",
         "Chaos_BodySwap" => "Body Swap",
+        "Chaos_Blackout" => "Blackout",
         _ => "",
     }
 }
@@ -283,6 +336,8 @@ pub const PARTY_LEFT: &str = "{username} left the queue.";
 pub const PARTY_LEADER_QUEUES: &str = "The Party Leader Picks the Mode";
 pub const PARTY_REFUSED: &str = "Your party could not join this queue. Please matchmake again.";
 pub const PARTY_SEARCH_ENDED: &str = "Your party's search ended. Please matchmake again.";
+/// A party's failed search while the relay server runs another game version ({theirs}, this game {ours}).
+pub const PARTY_RELAY_VERSION: &str = "Your party could not queue: your relay server runs another game version ({theirs}, this game {ours}). Use the default server, or wait for its update.";
 /// The match chat's channel on the input and the log's tags.
 pub const CHAT_TO_TEAM: &str = "To (TEAM):";
 pub const CHAT_TO_ALL: &str = "To (ALL):";
@@ -565,18 +620,33 @@ pub const PATH_FAR: &str = "You are far from the other players: this match may l
 /// The online list's line under a player's name: what they are doing (their presence's status). The build's
 /// Game.locres has rich-presence lines ("Lobby", "Matchmaking", "in an online match"), but none in this form.
 pub const STATUS_MENUS: &str = "In Menus";
-pub const STATUS_LOBBY: &str = "In Lobby";
+pub const STATUS_LOBBY: &str = "In a Custom Game Lobby";
 pub const STATUS_QUEUE: &str = "In Queue";
 // The queues a searching player's line names after STATUS_QUEUE ("In Queue: 1v1, FFA").
 pub const STATUS_QUEUE_1V1: &str = "1v1";
 pub const STATUS_QUEUE_2V2: &str = "2v2";
 pub const STATUS_QUEUE_FFA: &str = "FFA";
 pub const STATUS_QUEUE_CHAOS: &str = "Chaos";
+// A queue match's line, by its mode (the player's modes name it).
 pub const STATUS_1V1: &str = "In a 1v1 Match";
 pub const STATUS_2V2: &str = "In a 2v2 Match";
 pub const STATUS_FFA: &str = "In a Free-for-all Match";
-pub const STATUS_MATCH: &str = "In a Match";
-pub const STATUS_SPECTATING: &str = "Spectating a Match";
+pub const STATUS_CHAOS: &str = "In a Chaos Match";
+// A custom lobby's match (no queue mode), by its shape; another shape (two against one) is a custom game alone.
+pub const STATUS_CUSTOM_1V1: &str = "In a 1v1 Custom Game";
+pub const STATUS_CUSTOM_2V2: &str = "In a 2v2 Custom Game";
+pub const STATUS_CUSTOM_FFA: &str = "In a Free-for-all Custom Game";
+pub const STATUS_CUSTOM: &str = "In a Custom Game";
+pub const STATUS_SPECTATING: &str = "Watching a Custom Game";
+
+/// The social panel's Activity fold (above the online list): matchmaking's players searching and matches, counted
+/// from the online list. Its header; the folded line ("1 searching, 2 matches", a zero part left out, NO_ONE when
+/// both are); each queue's row ("2v2", "1 searching", "0 matches").
+pub const ACTIVITY_HEADER: &str = "Activity";
+pub const ACTIVITY_SEARCHING: &str = "searching";
+pub const ACTIVITY_MATCH: &str = "match";
+pub const ACTIVITY_MATCHES: &str = "matches";
+pub const ACTIVITY_NO_ONE: &str = "No one in matchmaking";
 
 // The stage select screen (the port's own; menu/screens/stage_select). A stage's name is its MapData's display name
 // from the player's text; these are the screen's own words.
@@ -1184,6 +1254,18 @@ pub fn mods_count(total: usize, on: usize) -> String {
 /// A mod row's priority and on/off label.
 pub fn mod_slot_label(index: usize, on: bool) -> String {
     format!("#{}  {}", index + 1, if on { MODS_ON } else { MODS_OFF })
+}
+
+/// (big matches) A place in the results' standings: "3rd".
+pub fn place(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
 }
 
 #[cfg(test)]

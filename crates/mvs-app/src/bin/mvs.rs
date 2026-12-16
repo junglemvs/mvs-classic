@@ -1,74 +1,10 @@
 //! The game. With `--play`: the title, the menus and their matches on the store `--store` names (the launcher,
 //! `mvs-launcher.exe`, starts it so); else one match in a window, from its load to its results.
 //!
-//! mvs --play --store <dir> [--data <dir>] [--size 1920x1080] [--full-screen] [--adapter <text>] [--no-audio]
-//!   [--online-defaults <file>]
-//!   (a `--play` run signs in to the backends of the release's online.json, beside the program unless
-//!   `--online-defaults` names it, with the player's own online settings over it; with no `--store` it hands over
-//!   to the launcher beside it, which plays at once when the game is ready)
-//! mvs [--data <dir>] [--store <dir>] [--size 1920x1080] [--full-screen] [--adapter <text>] [--seed <n>] [--no-ui]
-//!   [--replay <trace match> [--trace-out <file>]] [--play-replay <file>] [--real-pace] [--shot <tick>[,..]] [--out <dir>] [--throttle <rate>]
-//!   [--bench <secs>] [--stage <key>] [--stage-layout <file>] [--bots <level>] [--shot-results <secs>] [--press-results <secs>] [--no-audio] [--input-script <jsonl>] [--menu-tape <out>]
-//!   [--shot-frames <frame>[,..]] [--live-loads] [--audio-tape <file>]
-//!   [--waves endless|100 [--character <key>] [--waves-bot <level>]]   (a Waves run on `--stage`, cast from `--seed`)
-//!   [--gauntlet <fighter> [--waves-bot <level>]]   (a Gauntlet run on Sky Arena, cast from `--seed`)
-//!   [--wheel [--wheel-seconds <n>] [--wheel-pool <key>[,..]]]   (with `--play` too: the Chaos Wheel rule in the command line's match, a Lab and Local Play;
-//!   with `--relay`, on both players' lines)
-//!   [--free-cam [<yaw>,<pitch>,<zoom>]]   (dev: the free camera, see docs/development.md)
-//!   [--hazards]   (dev: the command line's match with stage hazards on: a custom map's tide)
-//!   [--spectate-test]   (dev: the command line's match of bots, watched by this game: a spectator's leave label
-//!                        and view)
-//!   [--test-3d]   (dev: with `--play` too: the 3D movement feel test, see docs/development.md)
-//!   [--ko-cam [--ko-cam-shot <tick>]]   (dev: with `--play` too: the KO cam in any local match, its lobby option or
-//!                        not; `--ko-cam-shot` writes its frame that many ticks of its re-run after the ring-out
-//!                        to `<out>/ko-cam.png` and leaves; the command line's match is then won by its first
-//!                        ring-out, within 10 minutes)
-//!   [--play-of-match [--play-shot <tick>]]   (dev: with `--play` too: the play of the match in any local match, its
-//!                        lobby option or not; `--play-shot` writes its frame that many ticks of its re-run after its
-//!                        last hit to `<out>/play.png` and leaves)
-//!   [--swim-test <key>[,<key>]]   (dev: a Flood match of these fighters with scripted inputs, to picture the swim pose)
-//!   [--fighters <key>[,..]]   (dev: the command line's match's fighters, player by player, the last for the rest)
-//!   [--skins <SkinData name>[,..]]   (dev: the command line's match's skins, as --fighters; "-" the default)
-//!   [--weather <pick>]   (dev: with `--play` too: every match, a replay's too, takes this weather pick:
-//!   <time>+<sky> (time default, day, sunset, night or random; sky default, clear, rain, thunder, snow or random),
-//!   or one part alone (`night`, `snow`); the time may also be the secret `rave`)
-//!   [--rave-tier high|low]   (dev: a Rave match keeps this tier; else it starts High and drops to Low when the
-//!   GPU averages over 13 ms for 2 s)
-//!   [--relay <addr> (--host | --join <lobby>) [--key <file>] [--feed <trace match>]]
-//!   [--online-config <file> [--direct-loopback] [--online-open host|join:<code>|queue:<mode>[,..]] [--online-lag <ms>]
-//!   [--online-desync-at <tick>] [--feed <trace match>]]
-//!   [--queue-fake [--queue-bots <s>] [--queue-start <s>] [--queue-vote-no] [--queue-path <pm.path json>]]
-//!   [--fake-lobbies] (dev: the custom games list shows ten made-up lobbies)
-//!   [--fake-device-lost <frame>] (dev: with `--play` too: the graphics device taken as lost at the window's
-//!   <frame>th present: the run ends as a driver crash would end it, with its crash.log line and exit code 3; the box
-//!   shows with `--foreground` only, a test run being a background one)
-//!   [--backdrop <map>[,<weather>][@<frame>]].. (dev: the stage select screen's backdrop asked for on the main menu
-//!   at that frame, a script's frame on a scripted run; `none` for none; a stage key in place of a map)
-//!   [--net-cut <s> [--net-cut-at <s>]] [--net-loss <share>] [--net-delay <ms>] [--net-jitter <ms>]
-//!   (dev: faults on this side's relay link, any run that goes online: a cut of <s> seconds from <s> (10 unless
-//!   given) after the online match's go, the share of datagrams lost, a delay each way and up to that much more)
-//! mvs --import-worker <op>   (an import process: its request on stdin, its events on stdout; the self-test's)
-//! mvs --map-pictures --store <dir> [--adapter <text>] [--map <name>]... [--out <dir>]
-//!   (the custom maps' pictures made, with no window: `mvs_app::map_pictures`; the game starts it when one is
-//!   missing; `--out` writes every one there)
-//! mvs --update-now           (check the update feed, download and hand over, with no window)
-//! mvs --finish-update <dir> --wait-pid <pid>   (an unpacked release copying itself over <dir>)
-//! mvs --version   (prints `mvs <version>` and leaves)
-//! mvs --self-test [--data <dir>] [--store <dir>] [--check-out <file>]   (the release's checks, no window:
-//!   `mvs_app::selftest`; --check-out writes the self check's reference, the release tool's packing run)
-//! mvs --net-test [--data <dir>] [--online-defaults <file>] [--relay-only] [--direct-loopback] [--out <file>]
-//!   (the launcher's Test connection: its result as JSON, `mvs_app::launcher::net_test`; --out writes it to a file too)
-//!
-//! mvs --load-bench [--store <dir>] [--adapter <text>]   (the loads timed step by step: `mvs_app::load_bench`)
-//! mvs --match-sweep [--store <dir>] [--sweep-ticks <n>] [--sweep-only <key>[,..]]   (every fighter and skin loaded and
-//!   run: `mvs_app::match_sweep`)
-//!
-//! A run without `--play`, or with a test run's flag (`--input-script`, `--bench`, `--shot`, ...), mixes its sound
-//! but sends silence to the device (`--sound` to hear it), and its window opens in the background: cloaked, never
-//! activated, off the taskbar (`--foreground` to see it); `--mute` and `--background` do so for any run.
-//!
-//! `--bench <secs>` counts the frames from the first drawn one for that long (or to the match's end), prints one
-//! `mvs: bench` line and leaves.
+//! Its command line, as `mvs --help` prints it:
+//! ```text
+#![doc = include_str!("mvs.help.txt")]
+//! ```
 
 // a desktop program: no console window of its own (mvs_app::console)
 #![windows_subsystem = "windows"]
@@ -85,17 +21,58 @@ use mvs_net::link::relay::NetFaults;
 /// `--net-cut` starts this long after the online match's go unless `--net-cut-at` says (s).
 const NET_CUT_AT_S: f64 = 10.0;
 
-const USAGE: &str = "mvs --version\nmvs --compat-id\nmvs --self-test [--data <dir>] [--store <dir>] [--check-out <file>]\nmvs --net-test [--data <dir>] [--online-defaults <file>] [--relay-only] [--direct-loopback] [--out <file>]\nmvs --load-bench [--store <dir>] [--adapter <text>]\n\
-mvs --play --store <dir> [--data <dir>] [--size 1920x1080] [--full-screen] [--adapter <text>] [--no-audio] [--mute | --sound] [--background | --foreground] [--online-defaults <file>]\n\
-mvs [--data <dir>] [--store <dir>] [--size 1920x1080] [--full-screen] [--adapter <text>] [--seed <n>] [--no-ui] \
-[--replay <trace match> [--trace-out <file>]] [--play-replay <file>] [--real-pace] [--shot <tick>[,..]] [--out <dir>] [--throttle <rate>] \
-[--bench <secs>] [--stage <key>] [--stage-layout <file>] [--bots <level>] [--shot-results <secs>] [--no-audio] [--input-script <jsonl>] [--menu-tape <out>] [--shot-frames <frame>[,..]] \
-[--live-loads] [--audio-tape <file>] [--waves endless|100 [--character <key>] [--waves-bot <level>]] [--gauntlet <fighter>] [--wheel [--wheel-seconds <n>] [--wheel-pool <key>[,..]]] [--free-cam [<yaw>,<pitch>,<zoom>]] [--test-3d] [--ko-cam [--ko-cam-shot <tick>]] [--play-of-match [--play-shot <tick>]] [--spectate-test] [--fighters <key>[,..]] [--skins <SkinData name>[,..]] [--weather <pick>] [--rave-tier high|low] [--hazards]\n[--relay <addr> (--host | --join <lobby>) [--key <file>] [--feed <trace match>]]\n\
-[--online-config <file> [--direct-loopback] [--online-open host|join:<code>|queue:<mode>[,..]] [--online-lag <ms>] \
-[--online-desync-at <tick>] [--feed <trace match>]]
-\n[--queue-fake [--queue-bots <s>] [--queue-start <s>] [--queue-vote-no] [--queue-path <pm.path json>]]\n\
-[--fake-lobbies] [--fake-device-lost <frame>] [--backdrop <map>[,<weather>][@<frame>]]..\n\
-[--net-cut <s> [--net-cut-at <s>]] [--net-loss <share>] [--net-delay <ms>] [--net-jitter <ms>]";
+/// (the port's own, dev) `--shape`'s match: a Free For All of n, or the team sizes of a Versus.
+#[derive(Clone, Debug)]
+enum Shape {
+    FreeForAll(usize),
+    Teams(Vec<usize>),
+}
+
+impl Shape {
+    fn parse(v: &str) -> Option<Shape> {
+        let ok = |n: usize| (1..=mvs_protocol::lobby_rules::MAX_LOBBY_PLAYERS).contains(&n);
+        if let Some(n) = v.strip_prefix("ffa") {
+            return n.parse().ok().filter(|&n| ok(n) && n >= 2).map(Shape::FreeForAll);
+        }
+        let sizes: Vec<usize> = v.split('v').map(str::parse).collect::<Result<_, _>>().ok()?;
+        let fits = (2..=4).contains(&sizes.len()) && sizes.iter().all(|&n| (1..=4).contains(&n));
+        (fits && ok(sizes.iter().sum())).then_some(Shape::Teams(sizes))
+    }
+
+    /// The match's players and teams: the sizes' players dealt round the teams, as a lobby's alternate.
+    fn apply(&self, s: &mut mvs_sim::setup::MatchSetup) {
+        use mvs_sim::setup::TeamStyle;
+        let p = s.players.first().cloned().unwrap_or_default();
+        match self {
+            Shape::FreeForAll(n) => {
+                s.team_style = TeamStyle::FreeForAll;
+                s.players = vec![p; *n];
+            }
+            Shape::Teams(sizes) => {
+                s.team_style = if sizes.iter().all(|&n| n == 1) && sizes.len() == 2 {
+                    TeamStyle::OneVsOne
+                } else {
+                    TeamStyle::TwoVsTwo
+                };
+                let mut left = sizes.clone();
+                s.players.clear();
+                while left.iter().any(|&n| n > 0) {
+                    for (t, n) in left.iter_mut().enumerate() {
+                        if *n > 0 {
+                            *n -= 1;
+                            s.players.push(mvs_sim::setup::MatchPlayer { team: u8::try_from(t).ok(), ..p.clone() });
+                        }
+                    }
+                }
+                s.teams = (sizes.len() > 2).then(|| u8::try_from(sizes.len()).unwrap_or(4));
+            }
+        }
+    }
+}
+
+/// What `--help` prints: every flag, one copy for the program and this file's header (`flags_are_in_the_help`
+/// fails when a flag the parser takes is missing from it).
+const USAGE: &str = include_str!("mvs.help.txt");
 
 /// The exe's arguments.
 struct Args {
@@ -138,6 +115,8 @@ struct Args {
     queue_fake: Option<mvs_app::online::fake_queue::FakeOptions>,
     /// (dev) `--fake-lobbies`: the custom games list shows this many made-up lobbies.
     fake_lobbies: Option<u32>,
+    /// (dev) `--fake-online`: the social panel shown signed in, its online list made-up players.
+    fake_online: bool,
     /// `--load-bench`: the loads timed (`mvs_app::load_bench`), then the program leaves.
     load_bench: bool,
     /// `--match-sweep`: every fighter and skin through a custom game's load and first ticks (`mvs_app::match_sweep`).
@@ -192,9 +171,16 @@ struct Args {
     /// (dev) `--fighters <key>[,..]`: the command line's match's fighters, player by player (the last one for the
     /// players past the list): a picture of any fighter, a mod's say.
     fighters: Option<Vec<String>>,
+    /// (the port's own, dev) `--shape ffa<n> | <n>v<n>[v<n>..]`: the command line's match a Free For All of n, or a
+    /// Versus of those team sizes (two teams a Teams match, three or four a match of that many teams): pictures of a
+    /// big match's HUD without a lobby.
+    shape: Option<Shape>,
     /// (dev) `--skins <SkinData name>[,..]`: the command line's match's skins, player by player as `--fighters` ("-"
     /// the default skin): a picture of a skin's podium, say.
     skins: Option<Vec<String>>,
+    /// (the port's own, dev) `--results-test <spec>`: the results screen at once on a made-up match's end
+    /// (`mvs_app::results_test`).
+    results_test: Option<mvs_app::results_test::ResultsTest>,
     /// (the port's own, dev) `--weather <pick>`: every match of the run takes this weather pick.
     weather: Option<mvs_protocol::weather::Weather>,
     /// (the port's own, dev) `--rave-tier high|low`: a Rave match keeps this tier.
@@ -203,7 +189,9 @@ struct Args {
 
 /// The flags of a test or scripted run: one of them mutes the device unless `--sound` is given, so a run the agents
 /// make does not play over the user's own work.
-const TEST_FLAGS: [&str; 16] = [
+const TEST_FLAGS: [&str; 18] = [
+    "--results-test",
+    "--film",
     "--ko-cam-shot",
     "--play-shot",
     "--input-script",
@@ -308,6 +296,7 @@ fn parse(it: impl Iterator<Item = String>) -> Result<Args, String> {
         online_feed: None,
         queue_fake: None,
         fake_lobbies: None,
+        fake_online: false,
         load_bench: false,
         sweep: None,
         muted: false,
@@ -330,7 +319,9 @@ fn parse(it: impl Iterator<Item = String>) -> Result<Args, String> {
         backdrops: Vec::new(),
         swim_test: None,
         fighters: None,
+        shape: None,
         skins: None,
+        results_test: None,
         weather: None,
         rave_tier: None,
     };
@@ -431,6 +422,14 @@ fn parse(it: impl Iterator<Item = String>) -> Result<Args, String> {
                 }
                 a.fighters = Some(keys);
             }
+            "--shape" => {
+                let v = it.next().ok_or("--shape: no value")?;
+                a.shape = Some(Shape::parse(&v).ok_or(format!("--shape: {v} is not ffa<n> or <n>v<n>[v<n>..]"))?);
+            }
+            "--results-test" => {
+                let v = it.next().ok_or("--results-test: no value")?;
+                a.results_test = Some(mvs_app::results_test::ResultsTest::parse(&v)?);
+            }
             "--skins" => {
                 a.skins = Some(it.next().ok_or("--skins: no value")?.split(',').map(str::to_owned).collect());
             }
@@ -496,6 +495,14 @@ fn parse(it: impl Iterator<Item = String>) -> Result<Args, String> {
                     }
                 });
             }
+            "--film" => {
+                let v = PathBuf::from(it.next().ok_or("--film: no value")?);
+                o.film = Some(mvs_app::film::Film::read(&v).map_err(|e| format!("--film: {e}"))?);
+            }
+            "--film-preview" => {
+                let v = PathBuf::from(it.next().ok_or("--film-preview: no value")?);
+                o.film = Some(mvs_app::film::Film::read_preview(&v).map_err(|e| format!("--film-preview: {e}"))?);
+            }
             "--shot" => {
                 for t in it.next().ok_or("--shot: no value")?.split(',') {
                     o.shots.push(num(Some(t.to_string()), "--shot")?);
@@ -553,6 +560,7 @@ fn parse(it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.queue_fake.get_or_insert_with(Default::default).find_s = secs(it.next(), "--queue-bots")?
             }
             "--fake-lobbies" => a.fake_lobbies = Some(10),
+            "--fake-online" => a.fake_online = true,
             "--fake-device-lost" => a.shell.fake_device_lost = Some(u64::from(num(it.next(), "--fake-device-lost")?)),
             "--queue-start" => {
                 a.queue_fake.get_or_insert_with(Default::default).start_s = secs(it.next(), "--queue-start")?
@@ -690,6 +698,9 @@ fn parse(it: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if a.fake_lobbies.is_some() && !a.play {
         return Err("--fake-lobbies: only with --play".to_owned());
+    }
+    if a.fake_online && !a.play {
+        return Err("--fake-online: only with --play".to_owned());
     }
     if a.queue_fake.is_some() && !a.play {
         return Err(
@@ -850,9 +861,22 @@ fn run(a: Args) -> mvs_app::Result<()> {
             check("--fighters", k)?;
         }
     }
+    if a.fake_online {
+        let hub = shell.online.get_or_insert_with(|| mvs_app::online::glue::start_offline(&shell.data)).clone();
+        hub.borrow_mut().fake_online = true;
+    }
     // (a replay file plays at once under a script too: its frames drive the replay's controls)
     let first = if a.run.script.active() && a.play_replay.is_none() {
         Go::Title
+    } else if let Some(t) = a.results_test {
+        let fighters = a.fighters.clone().unwrap_or_else(|| vec!["shaggy".to_owned()]);
+        Go::Results(Box::new(mvs_app::results::ResultsStart {
+            eog: t.end_of_game(&fighters),
+            then: mvs_app::app::MatchEnd::Home,
+            shot: a.run.first.results_shot,
+            out: a.run.first.out.clone(),
+            toast: t.toast,
+        }))
     } else if let Some(start) = online {
         Go::Match(Box::new(start))
     } else if a.play {
@@ -903,6 +927,9 @@ fn run(a: Args) -> mvs_app::Result<()> {
                         if !a.wheel {
                             start.setup.mutators = vec!["Chaos_Flood".to_owned()];
                         }
+                    }
+                    if let Some(shape) = &a.shape {
+                        shape.apply(&mut start.setup);
                     }
                     if let Some(keys) = &a.fighters {
                         for (k, p) in start.setup.players.iter_mut().enumerate() {
@@ -978,6 +1005,10 @@ fn main() -> ExitCode {
     // (DXVK-native's settings, before any thread: the device reads them)
     mvs_d3d::set_linux_wsi();
     mvs_app::console::attach_parent();
+    if std::env::args().skip(1).any(|a| a == "--help") {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().is_some_and(|a| a == "--import-worker") {
         let op = args.nth(1).unwrap_or_default();
@@ -1079,7 +1110,7 @@ fn main() -> ExitCode {
     let a = match parse(args.into_iter()) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("mvs: {e}\nusage: {USAGE}");
+            eprintln!("mvs: {e}\n(mvs --help lists every flag)");
             return ExitCode::from(2);
         }
     };
@@ -1100,10 +1131,30 @@ fn main() -> ExitCode {
             mvs_app::platform::device_lost(&e);
             ExitCode::from(mvs_app::EXIT_DEVICE_LOST)
         }
+        // (a game the launcher started has no console: the reason is kept in crash.log too)
         Err(e) => {
             eprintln!("mvs: {e}");
-            log_crash(&data, &format!("fatal error: {e}\n"));
+            log_crash(&data, &format!("the game stopped: {e}\n"));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every flag this file names in a string (the parser's arms, the early modes `main` peeks at) is in the help.
+    #[test]
+    fn flags_are_in_the_help() {
+        let source = include_str!("mvs.rs");
+        let mut missing = Vec::new();
+        for part in source.split('"').skip(1).step_by(2) {
+            let flag = part.strip_prefix("--").is_some_and(|f| {
+                !f.is_empty() && f.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            });
+            if flag && !super::USAGE.contains(part) && !missing.contains(&part) {
+                missing.push(part);
+            }
+        }
+        assert!(missing.is_empty(), "flags missing from mvs.help.txt: {missing:?}");
     }
 }

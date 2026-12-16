@@ -15,8 +15,38 @@ const LIST: &str = include_str!("../matches.json");
 /// Every match of the list, in its order: each one's definition as `matches.json` holds it.
 pub fn all() -> Result<Vec<serde_json::Value>, String> {
     let v: serde_json::Value = serde_json::from_str(LIST).map_err(|e| format!("matches.json: {e}"))?;
-    v["matches"].as_array().cloned().ok_or_else(|| "matches.json: no `matches` list".to_owned())
+    let list = v["matches"].as_array().cloned().ok_or_else(|| "matches.json: no `matches` list".to_owned())?;
+    for m in &list {
+        let name = m["name"].as_str().unwrap_or("(no name)");
+        let keys = m.as_object().ok_or_else(|| format!("matches.json: {name} is not an object"))?;
+        if let Some(k) = keys.keys().find(|k| !KEYS.contains(&k.as_str())) {
+            return Err(format!(
+                "matches.json: {name} has the key {k:?}, which nothing reads (a match's keys: {KEYS:?})"
+            ));
+        }
+    }
+    Ok(list)
 }
+
+/// The keys of a match's definition. One that is not here is a mistake (a misspelt `until` would run the match to
+/// its last tick without a word), so [`all`] refuses it.
+const KEYS: [&str; 15] = [
+    "name",
+    "note",
+    "worldSeed",
+    "setup",
+    "stage",
+    "layout",
+    "ticks",
+    "until",
+    "masher",
+    "combat",
+    "listed",
+    "calls",
+    "labBots",
+    "botTrees",
+    "gauntletFrom",
+];
 
 /// A player's source of input.
 enum Source {
@@ -62,6 +92,31 @@ fn is_until(until: &serde_json::Value, e: &mvs_trace::EventRecord) -> bool {
 }
 
 /// The header of a match recorded from `store`: its definition, set-up and seed, and the store's kinds.
+/// Who wrote a recorded trace: the runner, the commit it was built from and whether `crates/` had changes not
+/// committed (no commit when git does not answer). A later run names it when a match differs.
+fn recorded_by() -> serde_json::Value {
+    static BY: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    BY.get_or_init(|| {
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        };
+        match git(&["rev-parse", "--short=12", "HEAD"]) {
+            Some(commit) => {
+                let dirty = git(&["status", "--porcelain", "--", ".."]).is_some_and(|s| !s.is_empty());
+                serde_json::json!({ "writer": "sim-trace --record", "commit": commit, "dirty": dirty })
+            }
+            None => serde_json::json!({ "writer": "sim-trace --record" }),
+        }
+    })
+    .clone()
+}
+
 fn header_of(spec: &serde_json::Value, store: &mvs_store::Store) -> Result<Header, String> {
     if spec.get("flow").is_some() {
         return Err("\"flow\" goes inside \"setup\": beside it nothing reads it".to_owned());
@@ -80,7 +135,7 @@ fn header_of(spec: &serde_json::Value, store: &mvs_store::Store) -> Result<Heade
         world_seed: spec["worldSeed"].as_f64().ok_or("worldSeed: not a number")?,
         stage: spec["stage"].as_str().map(str::to_owned),
         store: serde_json::json!({ "buildId": m.build_id, "kinds": kinds }),
-        source: serde_json::json!({ "writer": "sim-trace --record" }),
+        source: recorded_by(),
         ticks: 0,
         stop: String::new(),
         hashes: Vec::new(),

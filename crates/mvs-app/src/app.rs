@@ -273,11 +273,27 @@ impl Shell {
         for n in crate::char_mods::install_dropped(dir) {
             eprintln!("mvs: {n}");
         }
+        if !dir.join("store.json").is_file() {
+            return Err(Error::Match(format!(
+                "no store at {}: the launcher builds a player's; from the source, build the dev store with `cargo run \
+                 --release -p mvs-import -- import --store content/.store` (docs/development.md)",
+                dir.display()
+            )));
+        }
         // (one store for every part: its packs and its cache shared)
         let store = Store::open(dir)?;
         let assets = Assets::open(store.clone(), gpu)?;
         let audio = if self.want_audio {
-            Some(Audio::new(Arc::new(store), self.audio_backend).map_err(|e| Error::Match(format!("audio: {e}")))?)
+            match Audio::new(Arc::new(store), self.audio_backend) {
+                Ok(a) => Some(a),
+                // (the port's own) A PC with no sound device, or one that will not open, plays without sound, as
+                // `--no-audio` does; what the store's sound data lacks still stops the start.
+                Err(e @ mvs_audio::AudioError::Output(_)) => {
+                    eprintln!("mvs: {e}; playing without sound");
+                    None
+                }
+                Err(e) => return Err(Error::Match(format!("audio: {e} (--no-audio runs without sound)"))),
+            }
         } else {
             None
         };
@@ -786,7 +802,12 @@ impl App {
             self.shell.window.take_menu_input();
             // (every screen's sound, the menus' and the match's: once a frame)
             crate::audio::drain_notes(&mut self.shell.audio, &mut notes);
-            if let Some(s) = &mut self.shell.script {
+            // (an online pre-match runs two minutes of its own timers: a `win` gate's wait for its match does
+            // not count them, the match's load and the rest of the menus do)
+            let pre_match = matches!(&self.state, State::Menu(m) if m.in_pre_match());
+            if let Some(s) = &mut self.shell.script
+                && !(pre_match && s.player.waiting() == Some(crate::script::Gate::Win))
+            {
                 s.player.frame_passed().map_err(Error::Match)?;
             }
             // (the settings the screen's frame wrote, applied: apply.rs)

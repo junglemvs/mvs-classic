@@ -15,6 +15,7 @@ use std::task::Poll;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mvs_protocol::relay_wire::{RELAY_PORT, RELAY_WIRE_VERSION};
+use mvs_protocol::version::PROTOCOL;
 use mvs_relay::limits::{CUSTOM_LOBBY_MEMBERS, DEFAULT_LIMITS, MIN_PACKET_BYTES, RelayLimits};
 use mvs_relay::server::{Options, start_relay};
 use serde_json::{Value, json};
@@ -48,6 +49,14 @@ fn stamp() -> String {
 fn say(line: &str) {
     println!("{} {line}", stamp());
 }
+
+const USAGE: &str = "mvs-relay [--port <n>] [--host <ip>] [--config <file>] [--version]
+A relay on one port, TCP and UDP. With no arguments it reads mvs-relay.json beside the program (made on the
+first run, with the key mvs-relay.key beside it) and listens on the config's port.
+  --port <n>       listen on this port instead of the config's
+  --host <ip>      listen on this address alone (127.0.0.1: a local test relay)
+  --config <file>  another config file; the key goes beside it
+  --version        the version, the relay's wire version and the game protocol it serves";
 
 fn fail(why: &str) -> ! {
     eprintln!("mvs-relay: {why}");
@@ -202,8 +211,12 @@ async fn stop_signal() -> &'static str {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let version = mvs_version::VERSION;
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        return;
+    }
     if args.iter().any(|a| a == "--version") {
-        println!("mvs-relay {version} (wire {RELAY_WIRE_VERSION})");
+        println!("mvs-relay {version} (wire {RELAY_WIRE_VERSION}, game protocol {PROTOCOL})");
         return;
     }
     let here = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_default();
@@ -258,7 +271,7 @@ fn main() {
             Err(e) => fail(&format!("could not listen on port {}: {e}", config.port)),
         };
         say(&format!(
-            "mvs-relay {version} (wire {RELAY_WIRE_VERSION}), relay id {}, port {} (TCP and UDP)",
+            "mvs-relay {version} (wire {RELAY_WIRE_VERSION}, game protocol {PROTOCOL}), relay id {}, port {} (TCP and UDP)",
             relay.id, relay.port
         ));
         say(&format!("config {}", config_file.display()));

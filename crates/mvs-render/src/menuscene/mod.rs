@@ -72,6 +72,12 @@ pub struct PreviewSpec {
 pub enum SeqCmd {
     /// BPI_PreMatchTransition(name) to the PreMatch level.
     Transition(String),
+    /// (the port's own big matches) "MatchReady" for a screen with no line-up: the clash sequence's map parts alone
+    /// (`PreMatchLevel::map_reveal`).
+    MapReveal,
+    /// (the port's own big matches) The cards come up in place of the line-up: the slants go and the map runs edge to
+    /// edge behind them (`PreMatchLevel::card_view`).
+    CardView,
     /// The found match's map, whose picture the level fetches for NastyMapBGChange.
     PreloadMap(String),
     /// The game state's SkinDataReceived.
@@ -105,9 +111,14 @@ pub struct PodiumStart {
     pub losers: Vec<PodiumRecord>,
     /// The local player won: the colour and trophy planes take the Blue material instance, else the Red one.
     pub you_won: bool,
-    /// (the port's own big matches) Both lists are winners: the losers' list holds the winners past the sequence's
-    /// winner places, who stand on its losers' places as winners.
+    /// (the port's own big matches) The losers' list takes the sequence's losers' places as they are (no side of
+    /// one), and its first `extra_winners` records are winners past the sequence's winner places, who stand there as
+    /// winners.
     pub big: bool,
+    pub extra_winners: usize,
+    /// (the port's own big matches) The results show the standings of the players the podium has no place for over
+    /// it: the camera's zoom stands back and up to leave them room (`podium::STANDINGS_BACK`).
+    pub standings: bool,
 }
 
 /// A record of the podium's lists.
