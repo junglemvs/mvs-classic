@@ -583,6 +583,17 @@ impl std::fmt::Debug for FighterDraws {
     }
 }
 
+/// The prefix of fighter `key`'s base prop rows; None where no prop is keyed by skin.
+fn prop_base(key: &str) -> Option<&'static str> {
+    match key {
+        "velma" => Some("Velma"),
+        "bugs" => Some("BugsBunny"),
+        "rick" => Some("C020_S00"),
+        "taz" => Some("C015_Default"),
+        _ => None,
+    }
+}
+
 impl FighterDraws {
     /// The fighter kind's entry of the character `key` (`/<dir>/<key>.<key>`).
     pub fn load(store: &mvs_store::Store, key: &str) -> Result<FighterDraws> {
@@ -597,21 +608,21 @@ impl FighterDraws {
             }
             draws.skin_slots[&variant.name] = variant.slots.clone();
             draws.looks.insert(variant.name.clone(), meshes);
-            // (Velma's props are the pawn's static meshes, keyed "<skin>.<prop>" in the fighter's actors: an added
-            // skin has none of its own, so it takes the base skin's, or her megaphone and the rest never draw)
-            if key == "velma" {
-                draws.add_prop_rows(&variant.name);
+            // (some fighters' props are static meshes keyed "<skin>.<prop>" in their actors: an added skin has none
+            // of its own, so it takes the base skin's, or Velma's megaphone, Bugs' brush and the rest never draw)
+            if let Some(base) = prop_base(key) {
+                draws.add_prop_rows(base, &variant.name);
             }
         }
         Ok(draws)
     }
 
-    /// `skin`'s props, copied from the base skin's rows (the actors keyed "Velma.<prop>"), where it has none.
-    fn add_prop_rows(&mut self, skin: &str) {
+    /// `skin`'s props, copied from the base skin's rows (the actors keyed "<base>.<prop>"), where it has none.
+    fn add_prop_rows(&mut self, base: &str, skin: &str) {
         let Some(actors) = self.actors.as_object_mut() else { return };
         let base: Vec<(String, serde_json::Value)> = actors
             .iter()
-            .filter_map(|(k, v)| Some((k.strip_prefix("Velma.")?.to_owned(), v.clone())))
+            .filter_map(|(k, v)| Some((k.strip_prefix(base)?.strip_prefix('.')?.to_owned(), v.clone())))
             .collect();
         for (prop, mut row) in base {
             let key = format!("{skin}.{prop}");
