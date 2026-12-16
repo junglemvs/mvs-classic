@@ -66,7 +66,12 @@ fn eos_files_from(
     {
         return Some((dll, credentials));
     }
-    let dir = exe_dir?;
+    let mut dir = exe_dir?;
+    if !dir.join(EOS_LIBRARY).is_file()
+        && let Some(game) = mvs_release::addon_game_dir(&dir)
+    {
+        dir = game;
+    }
     let dll = dir.join(EOS_LIBRARY);
     let credentials = mvs_release::EOS_CREDENTIALS.split('/').fold(dir, |p, part| p.join(part));
     (dll.is_file() && credentials.is_file()).then_some((dll, credentials))
