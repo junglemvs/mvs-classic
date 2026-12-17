@@ -554,6 +554,15 @@ fn hash53(s: &str) -> String {
 /// (custom characters, their tuning, Arya's extra perks), so only games with the same ones meet; and the cosmetic
 /// packs' id ('' none), which only decides whether modded taunts play.
 pub fn mod_ids(store: &mvs_store::Store) -> (String, String) {
+    mvs_protocol::roster::set_modded(
+        store
+            .chars_layer()
+            .into_iter()
+            .flat_map(|m| &m.characters)
+            .filter(|c| !c.hash.starts_with("off-"))
+            .map(|c| c.key.clone())
+            .collect(),
+    );
     let mut game = String::new();
     for c in store.chars_layer().into_iter().flat_map(|m| &m.characters) {
         game.push_str(&format!("{}:{};", c.key, c.bytes));

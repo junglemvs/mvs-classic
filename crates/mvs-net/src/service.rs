@@ -707,7 +707,13 @@ impl NetService {
                 };
                 self.log(&format!("custom: not hosted on the relay: {w}; {then}"));
             }
-            let s = if relay && relay_why.is_none() {
+            // (mods) a relay's core is another program's, which refuses custom characters: with any installed, the
+            // lobby is hosted by this game's own core where Epic or LAN can
+            let own = mvs_protocol::roster::modded() && (epic || lan);
+            if own && relay && relay_why.is_none() {
+                self.log("custom: custom characters installed; hosted by this game");
+            }
+            let s = if relay && relay_why.is_none() && !own {
                 let via = Via::Backend(BackendKind::Relay);
                 Session::Hosted(Box::new(RelayHosted::open_custom(self, page, via, now)))
             } else if epic {

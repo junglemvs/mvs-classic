@@ -22,7 +22,7 @@ use mvs_protocol::queue_rules::{
     PARTY_WAIT_MS, QUEUE_MODES, queue_setup, queue_size, queue_slots, queue_team, queue_team_style, rtt_band, rtt_fits,
     ticket_max,
 };
-use mvs_protocol::roster::{CHARACTERS, DEFAULT_CHARACTER};
+use mvs_protocol::roster::{DEFAULT_CHARACTER, playable};
 use serde_json::{Map, Value};
 
 use crate::HostEvent;
@@ -363,7 +363,7 @@ impl Core {
         let skin = asset_name(m.get("skin"));
         let character = match asked.as_deref() {
             Some("") => Some(DEFAULT_CHARACTER.to_string()),
-            Some(a) => CHARACTERS.iter().find(|&&x| x == a).map(|x| (*x).to_string()),
+            Some(a) => playable(a),
             None => None,
         };
         // (the port's own) no compatibility id: the core cannot tell whom this game may meet, and says so
