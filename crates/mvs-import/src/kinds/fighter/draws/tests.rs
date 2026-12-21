@@ -12,7 +12,7 @@ use mvs_uasset::package::FileSource;
 
 use super::{WORLD_GRID, slot_refs, slot_refs_from, sub_mesh_info};
 use crate::catalog::Catalog;
-use crate::fighter_port::FIGHTER_PORT;
+use crate::fighter_port::{FIGHTER_PORT, FighterSpec};
 use crate::kind::{Cx, LeftOut, Shared};
 use crate::kinds::gamedata::fighter::body::pawn_class_of;
 use crate::kinds::gamedata::fighter::character_data_of_key;
@@ -80,12 +80,14 @@ fn a_mod_import_binds_a_null_slot_and_leaves_the_sub_mesh_out_with_a_line_each()
 
 #[test]
 fn a_fighters_pawn_class_reads_pgi_global_data_not_every_character_data() {
-    let (key, port) = FIGHTER_PORT
-        .iter()
-        .find(|(k, p)| p.pawn.is_none() && character_data_of_key(k, p).is_some())
-        .expect("a fighter whose pawn the CharacterData gives");
     with_cx(&Shared::default(), |cx| {
-        let (pawn, reads) = mvs_pak::deps::record(|| pawn_class_of(cx, port, character_data_of_key(key, port)));
+        let (key, port) = FIGHTER_PORT
+            .iter()
+            .map(|(k, p)| (*k, FighterSpec::from(p)))
+            .find(|(k, p)| p.pawn.is_none() && character_data_of_key(cx, k, p).is_some())
+            .expect("a fighter whose pawn the CharacterData gives");
+        let cd = character_data_of_key(cx, key, &port);
+        let (pawn, reads) = mvs_pak::deps::record(|| pawn_class_of(cx, &port, cd.as_deref()));
         pawn.expect("its pawn class");
         let keys: Vec<&str> = reads.iter().collect();
         assert!(keys.iter().any(|k| k.ends_with("/pgi_globaldata")), "{keys:?}");

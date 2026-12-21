@@ -155,7 +155,7 @@ pub(crate) fn lifesteal(w: &mut World, f: FighterId, damage: Real) {
     if w.flow.tick >= lifesteal_until || damage <= 0.0 || w.fighter(f).stats.damage <= 0.0 {
         return;
     }
-    crate::combat::buffs::apply_healing(w, f, (damage * 0.25).min(3.0));
+    crate::combat::buffs::apply_healing(w, f, crate::math::min(damage * 0.25, 3.0));
     let fighter = w.fighter(f).id;
     w.fighter_mut(f).events.push(Event::PopText {
         fighter,
@@ -313,7 +313,7 @@ pub(crate) fn tornado_construct(w: &World, projectile: &mut crate::actors::Proje
     if w.fighter(owner).ch != crate::name!("marceline") || !crate::combat::buffs::has_buff(w, owner, WIND) {
         return;
     }
-    let flight = projectile.vx.signum();
+    let flight = if projectile.vx.is_sign_negative() { -1.0 } else { 1.0 };
     projectile.ext = crate::actors::projectile::ProjectileExt::MarcelineTornado { owner, flight };
     projectile.vx = flight * 1450.0;
     projectile.vy = 0.0;
@@ -332,7 +332,7 @@ pub(crate) fn tornado_step(w: &mut World, id: crate::actors::ProjectileId) -> bo
     let Some(p) = w.actors.projectiles.get_mut(id) else { return false };
     let ProjectileExt::MarcelineTornado { owner, flight } = p.ext else { return false };
     if p.owner == Some(owner) && p.reflect.is_none() && p.age >= 54 {
-        p.vx += (-flight * 1450.0 - p.vx).clamp(-175.0, 175.0);
+        p.vx += crate::math::max(-175.0, crate::math::min(-flight * 1450.0 - p.vx, 175.0));
         p.vy = 0.0;
     }
     false

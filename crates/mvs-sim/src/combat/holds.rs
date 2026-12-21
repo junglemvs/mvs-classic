@@ -1334,14 +1334,14 @@ fn bite_place(w: &World, vic: FighterId, by: FighterId, t: i32) -> (Real, Real) 
     let x = w.fighter(by).body.x;
     let reach = cap_radius(w, by) + cap_radius(w, vic);
     let feet = actor_y(w, by) - capsule_half(w, by) + capsule_half(w, vic) + 4.0;
-    let mouth = (actor_y(w, by) + capsule_half(w, by) - 30.0).max(feet);
+    let mouth = max(actor_y(w, by) + capsule_half(w, by) - 30.0, feet);
     let part =
         |from: i32, to: i32| crate::math::narrow(f64::from((t - from).clamp(0, to - from)) / f64::from(to - from));
     let heave = part(PULL_TICKS + 4, SLAM_FROM);
     let slam = part(SLAM_FROM, SLAM_END);
     let slam = slam * slam;
     let high = mouth + 70.0 * heave;
-    let low = feet.min(high - 40.0);
+    let low = min(feet, high - 40.0);
     ((x + (reach + 90.0 * slam) * facing), high + (low - high) * slam)
 }
 

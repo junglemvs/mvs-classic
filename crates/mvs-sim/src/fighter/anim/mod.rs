@@ -199,7 +199,7 @@ pub struct ReadyAt(pub i32);
 impl crate::state::StateHash for ReadyAt {
     fn hash_state(&self, h: &mut crate::state::StateHasher) {
         if self.0 != 0 {
-            h.write_u32(self.0 as u32);
+            h.write_u32(self.0.cast_unsigned());
         }
     }
 }

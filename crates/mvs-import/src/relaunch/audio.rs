@@ -30,7 +30,7 @@ fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
 fn ids_at(bytes: &[u8], at: usize) -> Option<(Vec<u32>, usize)> {
     let count = u32_at(bytes, at)? as usize;
     let end = (at + 4).checked_add(count.checked_mul(4)?)?;
-    let ids = bytes.get(at + 4..end)?.chunks_exact(4).map(|item| u32_at(item, 0)).collect::<Option<_>>()?;
+    let ids = bytes.get(at + 4..end)?.as_chunks::<4>().0.iter().map(|item| u32_at(item, 0)).collect::<Option<_>>()?;
     Some((ids, end))
 }
 
@@ -57,7 +57,9 @@ impl<'a> Bank<'a> {
         let media_data = chunks.get(b"DATA".as_slice())?;
         let media = chunks
             .get(b"DIDX".as_slice())?
-            .chunks_exact(12)
+            .as_chunks::<12>()
+            .0
+            .iter()
             .map(|record| {
                 let id = u32_at(record, 0)?;
                 let offset = u32_at(record, 4)? as usize;
@@ -93,7 +95,7 @@ impl<'a> Bank<'a> {
                 if actions.len() != count.checked_mul(4)? {
                     return None;
                 }
-                return actions.chunks_exact(4).map(|a| u32_at(a, 0)).collect();
+                return actions.as_chunks::<4>().0.iter().map(|a| u32_at(a, 0)).collect();
             }
         }
         None
@@ -129,11 +131,18 @@ impl<'a> Bank<'a> {
             if u32_at(bytes, at)? as usize != n || usize::from(u16_at(bytes, playlist_at)?) != n {
                 return None;
             }
-            let children: Vec<u32> =
-                bytes.get(at + 4..playlist_at)?.chunks_exact(4).map(|b| u32_at(b, 0)).collect::<Option<_>>()?;
+            let children: Vec<u32> = bytes
+                .get(at + 4..playlist_at)?
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| u32_at(b, 0))
+                .collect::<Option<_>>()?;
             let playlist: Vec<PlaylistItem> = bytes
                 .get(playlist_at + 2..)?
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .map(|b| Some(PlaylistItem { id: u32_at(b, 0)?, weight: u32_at(b, 4)? }))
                 .collect::<Option<_>>()?;
             if !children.iter().all(|id| self.items.contains_key(id))
@@ -222,7 +231,7 @@ impl<'a> Bank<'a> {
             let params = u32_at(bytes, at)? as usize;
             let trailing = bytes.get(at + 4..)?;
             if params.checked_mul(14)? != trailing.len()
-                || trailing.chunks_exact(14).any(|p| !u32_at(p, 0).is_some_and(|id| children.contains(&id)))
+                || trailing.as_chunks::<14>().0.iter().any(|p| !u32_at(p, 0).is_some_and(|id| children.contains(&id)))
             {
                 return None;
             }
