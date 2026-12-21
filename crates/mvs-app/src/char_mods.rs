@@ -106,6 +106,82 @@ fn append_log(dir: &Path, lines: &[String]) {
     }
 }
 
+/// (the port's own) The folder beside the game's exe (`game\mods` in a release) holding the character bundles the
+/// release ships: an update of the program brings their new versions, and [`copy_shipped`] hands each to the
+/// player's mods folder, where [`install_dropped`] takes it.
+pub const SHIPPED_DIR: &str = "mods";
+/// The file in the player's mods folder the last copy of each shipped bundle is noted in: its name and the shipped
+/// file's size and modified time.
+const SHIPPED_STAMPS: &str = "mvschar-shipped.txt";
+
+/// Copies each `.mvschar` the release ships beside this exe into the store's mods folder when it changed in the
+/// release since its last copy, or is missing there. Run before [`install_dropped`].
+pub fn copy_shipped(store_dir: &Path) -> Vec<String> {
+    let Some(from) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join(SHIPPED_DIR))) else {
+        return Vec::new();
+    };
+    copy_shipped_from(&from, &mods_dir_of_store(store_dir))
+}
+
+/// [`copy_shipped`] from the folder `from` into the mods folder `to`. A bundle is copied under a temporary name
+/// and then renamed, so a copy cut short is never installed.
+fn copy_shipped_from(from: &Path, to: &Path) -> Vec<String> {
+    let Ok(read) = std::fs::read_dir(from) else { return Vec::new() };
+    let mut bundles: Vec<PathBuf> = read
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mvschar")))
+        .collect();
+    if bundles.is_empty() || std::path::absolute(from).ok() == std::path::absolute(to).ok() {
+        return Vec::new();
+    }
+    bundles.sort();
+    let mut notes = Vec::new();
+    if let Err(e) = std::fs::create_dir_all(to) {
+        notes.push(format!("{}: {e}", to.display()));
+        return notes;
+    }
+    let stamps_path = to.join(SHIPPED_STAMPS);
+    let old = std::fs::read_to_string(&stamps_path).unwrap_or_default();
+    let mut stamps: Vec<(String, String)> =
+        old.lines().filter_map(|l| l.split_once('\t')).map(|(n, s)| (n.to_owned(), s.to_owned())).collect();
+    for b in &bundles {
+        let name = b.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
+        let Some(now) = stamp_of(b) else { continue };
+        let dest = to.join(&name);
+        if dest.is_file() && stamps.iter().any(|(n, s)| *n == name && *s == now) {
+            continue;
+        }
+        let part = to.join(format!("{name}.part"));
+        let copied = std::fs::copy(b, &part).and_then(|_| std::fs::rename(&part, &dest));
+        match copied {
+            Ok(()) => {
+                notes.push(format!("copied {name} from the game's folder"));
+                stamps.retain(|(n, _)| *n != name);
+                stamps.push((name, now));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                notes.push(format!("copy {} to {}: {e}", b.display(), dest.display()));
+            }
+        }
+    }
+    let mut text = String::new();
+    for (n, s) in &stamps {
+        text.push_str(n);
+        text.push('\t');
+        text.push_str(s);
+        text.push('\n');
+    }
+    if text != old
+        && let Err(e) = std::fs::write(&stamps_path, text)
+    {
+        notes.push(format!("{}: {e}", stamps_path.display()));
+    }
+    append_log(to, &notes);
+    notes
+}
+
 /// Installs every `.mvschar` in the store's mods folder that is new or changed since its last install. Run before
 /// the store opens. Returns one line per bundle looked at (also appended to the mods folder's log); a bundle that
 /// fails is noted and the game goes on without it.
@@ -184,6 +260,31 @@ mod tests {
         assert_eq!(notes.len(), 2);
         assert!(data.join("mods").join("marceline.mvschar").is_file());
         assert!(data.join("mods").join("marceline.tune.json").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shipped_bundle_is_copied_when_it_changes() {
+        let dir = std::env::temp_dir().join(format!("mvs-char-mods-shipped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let from = dir.join("game").join(SHIPPED_DIR);
+        let to = dir.join("data").join("mods");
+        std::fs::create_dir_all(&from).expect("temp dir");
+        std::fs::write(from.join("joker.mvschar"), b"one").expect("write");
+        std::fs::write(from.join("notes.txt"), b"not a bundle").expect("write");
+        assert_eq!(copy_shipped_from(&from, &to), vec!["copied joker.mvschar from the game's folder".to_owned()]);
+        assert_eq!(std::fs::read(to.join("joker.mvschar")).expect("read"), b"one");
+        assert!(!to.join("notes.txt").exists());
+        // the same shipped file: nothing copied again
+        assert!(copy_shipped_from(&from, &to).is_empty());
+        // the player's copy gone: copied again
+        std::fs::remove_file(to.join("joker.mvschar")).expect("remove");
+        assert_eq!(copy_shipped_from(&from, &to).len(), 1);
+        // a new release's bundle (another size): copied over the old one
+        std::fs::write(from.join("joker.mvschar"), b"two, longer").expect("write");
+        assert_eq!(copy_shipped_from(&from, &to).len(), 1);
+        assert_eq!(std::fs::read(to.join("joker.mvschar")).expect("read"), b"two, longer");
+        assert!(!to.join("joker.mvschar.part").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

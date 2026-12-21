@@ -270,8 +270,9 @@ impl Shell {
             return Err(Error::Match("a store is open already".into()));
         };
         eprintln!("mvs: {} on {}", dir.display(), gpu.adapter);
-        // (character bundles dropped in the mods folder, installed before the store's packs are read)
-        for n in crate::char_mods::install_dropped(dir) {
+        // (the bundles the release ships beside the exe handed to the mods folder, then the bundles dropped in the
+        // mods folder installed, before the store's packs are read)
+        for n in crate::char_mods::copy_shipped(dir).into_iter().chain(crate::char_mods::install_dropped(dir)) {
             eprintln!("mvs: {n}");
         }
         if !dir.join("store.json").is_file() {

@@ -1,7 +1,7 @@
 //! mvs-dist: the developer's release tool.
 //!
 //!   mvs-dist build --version <x.y.z[-suffix]> [--feed <url>] [--eos] [--out <dir>] [--relay-linux <file>]
-//!       [--game-linux <dir>] [--no-build] [--programs <dir>] [--store <dir> | --self-check <file>]
+//!       [--game-linux <dir>] [--no-build] [--programs <dir>] [--store <dir> | --self-check <file>] [--mods <dir>]
 //!       builds mvs.exe and mvs-relay.exe for the version (and the feed the exe checks), writes into <dir> (default
 //!       <repo>/target/dist) the release folder, MVS-Classic-<version>.zip and MVS-Classic-Relay-<version>.zip, then
 //!       guards both zips. --eos packs the EOS SDK's DLL (the repo's third_party/eos, or MVS_EOS_DLL) and the
@@ -18,6 +18,8 @@
 //!       names them, and run under Wine in a prefix made for the run beside <dir> (<dir>.wine, removed at the end),
 //!       and the Linux game and relay are built in the container (tools/linux-build.sh) unless --game-linux and
 //!       --relay-linux name them; --no-build packs their last builds too.
+//!       (the fork's own) --mods ships every .mvschar in <dir> in the game's zips under game/mods/, where the game
+//!       hands it to the player's mods folder when it changed: an update brings the characters' new versions.
 //!   mvs-dist guard <game zip> [<relay zip>] [--key <local.json>]
 //!       the guard alone (the key from MVS_PAK_KEY, else <repo>/content/local.json unless --key names one: its
 //!       "key", else the exe beside its "paks")
@@ -40,6 +42,7 @@ use mvs_dist::serve;
 const USAGE: &str =
     "usage: mvs-dist build --version <x.y.z[-suffix]> [--feed <url>] [--eos] [--out <dir>] [--relay-linux <file>]
            [--game-linux <dir>] [--no-build] [--programs <dir>] [--store <dir> | --self-check <file>]
+           [--mods <dir>]
        mvs-dist guard <game zip> [<relay zip>] [--key <local.json>]
        mvs-dist serve <dir> [--port <n>]
        mvs-dist release-check [--store <dir>] [--keep]
@@ -96,7 +99,17 @@ fn absolute(p: &str) -> Result<PathBuf, String> {
 fn build(args: &[String]) -> Result<(), String> {
     let a = parse(
         args,
-        &["--version", "--feed", "--out", "--relay-linux", "--game-linux", "--programs", "--store", "--self-check"],
+        &[
+            "--version",
+            "--feed",
+            "--out",
+            "--relay-linux",
+            "--game-linux",
+            "--programs",
+            "--store",
+            "--self-check",
+            "--mods",
+        ],
         &["--eos", "--no-build"],
     )?;
     if !a.rest.is_empty() {
@@ -115,6 +128,7 @@ fn build(args: &[String]) -> Result<(), String> {
         programs: a.get("--programs").map(absolute).transpose()?,
         store: a.get("--store").map(absolute).transpose()?,
         self_check: a.get("--self-check").map(absolute).transpose()?,
+        mods: a.get("--mods").map(absolute).transpose()?,
         repo,
     })
 }

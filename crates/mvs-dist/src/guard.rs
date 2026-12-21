@@ -47,6 +47,18 @@ pub const LINUX_LIBS: [&str; 3] = ["libdxvk_d3d11.so.0", "libdxvk_dxgi.so.0", "l
 pub const LICENSE_DXVK: &str = "LICENSE-DXVK.txt";
 pub const LICENSE_SDL3: &str = "LICENSE-SDL3.txt";
 
+/// (the fork's own) The folder in a game's zip of the character bundles the release ships (`game/mods/`): the
+/// game hands each to the player's mods folder when it changed (mvs-app's `char_mods::copy_shipped`).
+pub const SHIPPED_MODS: &str = "game/mods/";
+
+/// A character bundle a game's release ships: `game/mods/<name>.mvschar`, directly in that folder.
+pub fn is_shipped_bundle(name: &str) -> bool {
+    name.strip_prefix(SHIPPED_MODS).is_some_and(|rest| {
+        let lower = rest.to_ascii_lowercase();
+        !rest.contains('/') && lower.len() > ".mvschar".len() && lower.ends_with(".mvschar")
+    })
+}
+
 /// Which zip a guard reads: each has its own list of files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Zip {
@@ -292,11 +304,12 @@ pub fn check_files(where_: &str, entries: &[Entry], kind: Zip, key: Option<&Guar
         {
             findings.push(format!("{where_}: {name}: a game data file ({})", &file[dot..]));
         }
+        let shipped = kind.is_game() && (is_shipped_bundle(name) || name == SHIPPED_MODS);
         if name.ends_with('/') {
-            if !own.iter().any(|o| o.starts_with(name.as_str())) {
+            if !own.iter().any(|o| o.starts_with(name.as_str())) && !shipped {
                 findings.push(format!("{where_}: {name}: a folder that is not one of the release's own"));
             }
-        } else if !own.contains(name) {
+        } else if !own.contains(name) && !shipped {
             findings.push(format!("{where_}: {name}: not one of the release's own files"));
         }
         if !seen.insert(name.as_str()) {
@@ -436,6 +449,28 @@ mod tests {
         e[0].data.extend_from_slice(data);
         e[0].data.extend_from_slice(b"..");
         findings(&e)
+    }
+
+    #[test]
+    fn a_shipped_bundle_is_the_game_zips_own() {
+        let mut e = clean();
+        e.push(entry("game/mods/", b""));
+        e.push(entry("game/mods/joker-0.4.0.mvschar", b"PK a bundle"));
+        assert!(findings(&e).is_empty(), "{:?}", findings(&e));
+        // only a .mvschar, only directly in game/mods/, and still searched for the key
+        for name in ["game/mods/joker.txt", "game/mods/x/joker.mvschar", "mods/joker.mvschar", "game/mods/.mvschar"] {
+            let mut e = clean();
+            e.push(entry(name, b"x"));
+            assert_eq!(findings(&e).len(), 1, "{name}");
+        }
+        let mut e = clean();
+        let mut bundle = b"PK a bundle".to_vec();
+        bundle.extend_from_slice(&KEY);
+        e.push(entry("game/mods/joker.mvschar", &bundle));
+        assert_eq!(findings(&e).len(), 1);
+        // the relay's zip ships none
+        let e = vec![entry("game/mods/joker.mvschar", b"x")];
+        assert!(!check_files("t.zip", &e, Zip::Relay, None, &[]).findings.is_empty());
     }
 
     #[test]

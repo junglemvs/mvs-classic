@@ -64,6 +64,9 @@ pub struct Options {
     /// `--compat-id` prints, committed, with no change to the code after its commit. The release workflow packs with
     /// it, where no store is.
     pub self_check: Option<PathBuf>,
+    /// (the fork's own) A folder of `.mvschar` character bundles shipped in the game's zips under `game/mods/`: the
+    /// game hands each to the player's mods folder when it changed, so an update brings the characters' new versions.
+    pub mods: Option<PathBuf>,
 }
 
 /// The EOS files a release adds, checked before anything is built: a bad credentials file is named by its path and
@@ -577,6 +580,8 @@ struct Shared {
     online: Vec<u8>,
     /// SELF_CHECK_JSON, from the Windows run: no Linux program is run here.
     check: Vec<u8>,
+    /// (the fork's own) The character bundles shipped under `game/mods/`: each file's name and bytes.
+    mods: Vec<(String, Vec<u8>)>,
 }
 
 /// The EOS files' bytes.
@@ -584,6 +589,25 @@ struct EosBytes {
     dll: Vec<u8>,
     so: Option<Vec<u8>>,
     credentials: Vec<u8>,
+}
+
+/// The `.mvschar` bundles in `dir`, by name, each name one the guard takes for a shipped bundle.
+fn shipped_mods(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let read_dir = std::fs::read_dir(dir).map_err(|e| format!("dist: --mods {}: {e}", dir.display()))?;
+    let mut out = Vec::new();
+    for e in read_dir.flatten() {
+        let path = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if path.is_file() && guard::is_shipped_bundle(&format!("{}{name}", guard::SHIPPED_MODS)) {
+            println!("dist: shipping {name}");
+            out.push((name, read(&path)?));
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("dist: --mods {} holds no .mvschar", dir.display()));
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// `files` with the release's own list after them: the files an update may replace or remove, the list itself among
@@ -619,6 +643,9 @@ fn game_files(
             (in_game(ONLINE_JSON), shared.online.clone(), false),
             (in_game(SELF_CHECK_JSON), shared.check.clone(), false),
         ]
+        .into_iter()
+        .chain(shared.mods.iter().map(|(n, b)| (format!("{}{n}", guard::SHIPPED_MODS), b.clone(), false)))
+        .collect()
     };
     let [exe, launcher] = windows;
     let mut files = vec![(in_game(GAME_EXE), exe, false), (LAUNCHER_EXE.to_owned(), launcher, false)];
@@ -880,6 +907,10 @@ pub fn run(o: &Options) -> Result<(), String> {
         cue4parse: read(&uasset.join("LICENSE-CUE4Parse"))?,
         online: read(&o.repo.join(ONLINE_JSON))?,
         check,
+        mods: match &o.mods {
+            Some(dir) => shipped_mods(dir)?,
+            None => Vec::new(),
+        },
     };
     let eos_bytes = match &eos {
         Some(e) => Some(EosBytes {
@@ -1007,6 +1038,7 @@ mod tests {
             cue4parse: b"CUE4Parse's license".to_vec(),
             online: b"the repo's online.json".to_vec(),
             check: br#"{"compat":"c0ffee","hash":305419896}"#.to_vec(),
+            mods: Vec::new(),
         }
     }
 
@@ -1210,6 +1242,7 @@ mod tests {
             programs: None,
             store: None,
             self_check: None,
+            mods: None,
         }
     }
 

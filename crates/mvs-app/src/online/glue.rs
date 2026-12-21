@@ -638,8 +638,12 @@ fn compat_of<'a>(build_id: &str, kinds: impl Iterator<Item = (&'a str, u64)>) ->
     let kinds: Vec<String> = kinds.iter().map(|(k, v)| format!("{k}{v}")).collect();
     // (the shipped custom maps' layouts: two games play a custom map alike only with the same layouts)
     let layouts = hash53(&mvs_stage::fingerprint());
-    let parts =
-        format!("{build_id}|{}n{}|{}|l{layouts}", mvs_version::VERSION, mvs_sim::NUMERICS_VERSION, kinds.join(","));
+    let parts = format!(
+        "{build_id}|{}n{}|{}|l{layouts}",
+        mvs_version::COMPAT_VERSION,
+        mvs_sim::NUMERICS_VERSION,
+        kinds.join(",")
+    );
     format!("c{}", hash53(&parts))
 }
 
