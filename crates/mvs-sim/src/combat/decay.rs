@@ -111,6 +111,25 @@ impl StateHash for ProjectileDecayHits {
     }
 }
 
+/// `DecayHit`: what RegisterHitFromFighter / GetHitStunDecay read from the hitbox.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DecayHit {
+    pub attack_id: i32,
+    pub decay_type: i32,
+    /// GetAttackDecayFromHitbox: the montage or projectile class name (HitBox.AttackDecayName for types 1/2/3/6).
+    pub decay_name: Name,
+    /// GetComboResAttackNameFromHitbox.
+    pub combo_name: Name,
+    pub base_knock_back: Real,
+    /// LocalHitInformation.BaseKnockBack x ChargeKnockBackMultiplier (the SetMostRecentAttacker gate); `None`:
+    /// `base_knock_back`.
+    pub launch_knock_back: Option<Real>,
+    /// The hit's AdditiveKBMode; `None`: Normal.
+    pub additive_kb_mode: Option<crate::combat::DataEnum>,
+    pub knock_back_scaling: Option<Real>,
+    pub hit_stun_mult: Option<Real>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,23 +149,4 @@ mod tests {
         hits.clear();
         assert!(!hits.ready(stake, 15, false));
     }
-}
-
-/// `DecayHit`: what RegisterHitFromFighter / GetHitStunDecay read from the hitbox.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct DecayHit {
-    pub attack_id: i32,
-    pub decay_type: i32,
-    /// GetAttackDecayFromHitbox: the montage or projectile class name (HitBox.AttackDecayName for types 1/2/3/6).
-    pub decay_name: Name,
-    /// GetComboResAttackNameFromHitbox.
-    pub combo_name: Name,
-    pub base_knock_back: Real,
-    /// LocalHitInformation.BaseKnockBack x ChargeKnockBackMultiplier (the SetMostRecentAttacker gate); `None`:
-    /// `base_knock_back`.
-    pub launch_knock_back: Option<Real>,
-    /// The hit's AdditiveKBMode; `None`: Normal.
-    pub additive_kb_mode: Option<crate::combat::DataEnum>,
-    pub knock_back_scaling: Option<Real>,
-    pub hit_stun_mult: Option<Real>,
 }

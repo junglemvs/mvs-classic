@@ -539,6 +539,20 @@ pub fn dev_store_dir() -> PathBuf {
     }
 }
 
+/// The key of Arya's extra perks among the switchable gameplay mods (a custom character's is its roster key).
+pub const ARYA_PERKS_KEY: &str = "arya-perks";
+
+/// A gameplay mod of the data folder that holds the store `store_dir` is switched off: its own switch
+/// (`mods/<key>.off`), or all mods are (`mods.json`).
+pub fn gameplay_off(store_dir: &Path, key: &str) -> bool {
+    let Some(data) = store_dir.parent() else { return false };
+    data.join("mods").join(format!("{key}.off")).exists()
+        || std::fs::read_to_string(data.join("mods.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .is_some_and(|v| v["use_mods"] == false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,18 +706,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-/// The key of Arya's extra perks among the switchable gameplay mods (a custom character's is its roster key).
-pub const ARYA_PERKS_KEY: &str = "arya-perks";
-
-/// A gameplay mod of the data folder that holds the store `store_dir` is switched off: its own switch
-/// (`mods/<key>.off`), or all mods are (`mods.json`).
-pub fn gameplay_off(store_dir: &Path, key: &str) -> bool {
-    let Some(data) = store_dir.parent() else { return false };
-    data.join("mods").join(format!("{key}.off")).exists()
-        || std::fs::read_to_string(data.join("mods.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .is_some_and(|v| v["use_mods"] == false)
 }
