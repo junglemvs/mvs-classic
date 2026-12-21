@@ -21,7 +21,13 @@ pub fn skeleton_entry_from_ue(path: &str, sk: &UeReferenceSkeleton) -> Result<Sk
         }
         pose.push(f32_dotnet(v));
     }
-    Ok(SkeletonEntry { path: path.to_owned(), bones: sk.bones.clone(), parents: sk.parents.clone(), pose, modes: Vec::new() })
+    Ok(SkeletonEntry {
+        path: path.to_owned(),
+        bones: sk.bones.clone(),
+        parents: sk.parents.clone(),
+        pose,
+        modes: Vec::new(),
+    })
 }
 
 /// Encodes `sk` as a `skeleton` store pack entry (JSON bytes).

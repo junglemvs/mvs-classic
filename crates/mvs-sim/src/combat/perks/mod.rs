@@ -16,9 +16,11 @@ mod misc;
 pub mod reach;
 
 pub use conds::has_debuff;
-pub use marceline::lifesteal_active;
 pub use hooks::{PerkDealer, armor_pack, check_for_blast_box_bounce, projectile_dealer};
-pub(crate) use marceline::{allow_tornado, bard_speed, lifesteal, side_special_grab, throw_grabbed, tornado_construct, tornado_step};
+pub use marceline::lifesteal_active;
+pub(crate) use marceline::{
+    allow_tornado, bard_speed, lifesteal, side_special_grab, throw_grabbed, tornado_construct, tornado_step,
+};
 
 use crate::Real;
 use crate::State;
@@ -98,8 +100,12 @@ pub enum PerkExt {
         lifesteal_until: i32,
         ready_at: i32,
     },
-    WindCooldown { ready_at: i32 },
-    Bard { charged_at: i32 },
+    WindCooldown {
+        ready_at: i32,
+    },
+    Bard {
+        charged_at: i32,
+    },
 }
 
 impl PerkExt {

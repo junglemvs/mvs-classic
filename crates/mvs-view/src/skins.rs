@@ -539,9 +539,10 @@ pub fn skin_of(d: &FighterData, draws: &FighterDraws, pick: Option<&str>) -> Res
             None => (false, false, None),
         };
         let sim = has && sim_tags.contains(&tag);
-        let skin_primary = !has && subs.iter().any(|part| {
-            part.key.eq_ignore_ascii_case(&p.key) && part.tags.iter().any(|tag| tag == "PrimaryMesh")
-        });
+        let skin_primary = !has
+            && subs
+                .iter()
+                .any(|part| part.key.eq_ignore_ascii_case(&p.key) && part.tags.iter().any(|tag| tag == "PrimaryMesh"));
         part_tags.push(sim.then(|| tag.clone()));
         part_init.push(sim || primary || skin_primary);
         part_armor.push(armor);

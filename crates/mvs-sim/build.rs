@@ -41,8 +41,10 @@ fn main() {
     // The official game's literals keep the places they have there (a Name's number is in the state hash, so a
     // peer on the official build must read the same numbers); this build's own literals follow in EXTRA, numbered
     // from a high base, so they never move an official one or the names the data brings in.
-    let official = std::fs::read_to_string(Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir")).join("official_names.txt"))
-        .expect("official_names.txt is readable");
+    let official = std::fs::read_to_string(
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir")).join("official_names.txt"),
+    )
+    .expect("official_names.txt is readable");
     let official: Vec<&str> = official.lines().filter(|l| !l.is_empty()).collect();
     println!("cargo:rerun-if-changed=official_names.txt");
     let mut code = String::from(

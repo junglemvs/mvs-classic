@@ -31,7 +31,8 @@ pub fn export_announcers(
                         let name = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".uasset");
                         std::fs::write(out.join(format!("{name}.mvtx")), bytes).map_err(|e| e.to_string())?;
                         let meta = json!({ "w": w, "h": h, "mips": mips, "srgb": srgb });
-                        std::fs::write(out.join(format!("{name}.json")), meta.to_string()).map_err(|e| e.to_string())?;
+                        std::fs::write(out.join(format!("{name}.json")), meta.to_string())
+                            .map_err(|e| e.to_string())?;
                     }
                     Err(e) => println!("{path}: {e}"),
                 }
@@ -47,10 +48,8 @@ pub fn export_announcers(
             }
             continue;
         }
-        let events: IndexMap<String, String> = names
-            .iter()
-            .map(|p| (p.rsplit('.').next().unwrap_or(p).to_ascii_lowercase(), p.clone()))
-            .collect();
+        let events: IndexMap<String, String> =
+            names.iter().map(|p| (p.rsplit('.').next().unwrap_or(p).to_ascii_lowercase(), p.clone())).collect();
         let mut warnings = Vec::new();
         let audio = match convert_audio(&mount, code, &events, init, &mut warnings) {
             Ok(audio) => audio,

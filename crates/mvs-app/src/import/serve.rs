@@ -457,24 +457,24 @@ fn apply(req: &ImportRequest, out: &Out, cancel: &Arc<AtomicBool>) -> Result<(),
         }
         p
     } else {
-    match &req.store {
-        // (a given store was imported without this data root's setup: the beta setup.json names when it holds,
-        // else the first beta folder the detect op finds)
-        Some(_) => match read_setup(&req.data_root).filter(|_| setup_holds(&req.data_root, &build).is_none()) {
-            Some(rec) => rec.paks,
-            None => super::steam::detect_sources(None, None, &build)
-                .into_iter()
-                .find(|c| c.source.kind == SourceKind::Beta)
-                .map(|c| c.source.paks)
-                .ok_or(Say::NoBetaChosen)?,
-        },
-        None => {
-            if let Some(why) = setup_holds(&req.data_root, &build) {
-                return Err(Say::Unusable { why });
+        match &req.store {
+            // (a given store was imported without this data root's setup: the beta setup.json names when it holds,
+            // else the first beta folder the detect op finds)
+            Some(_) => match read_setup(&req.data_root).filter(|_| setup_holds(&req.data_root, &build).is_none()) {
+                Some(rec) => rec.paks,
+                None => super::steam::detect_sources(None, None, &build)
+                    .into_iter()
+                    .find(|c| c.source.kind == SourceKind::Beta)
+                    .map(|c| c.source.paks)
+                    .ok_or(Say::NoBetaChosen)?,
+            },
+            None => {
+                if let Some(why) = setup_holds(&req.data_root, &build) {
+                    return Err(Say::Unusable { why });
+                }
+                read_setup(&req.data_root).ok_or(Say::NoBetaChosen)?.paks
             }
-            read_setup(&req.data_root).ok_or(Say::NoBetaChosen)?.paks
         }
-    }
     };
     let exe = setup::exe_beside_paks(&paks);
     let key = setup::key_from_exe(&exe).map_err(|e| Say::KeyUnread { exe: exe.clone(), detail: e.to_string() })?;

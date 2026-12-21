@@ -48,6 +48,9 @@ const ALLOWED_KINDS: &[&str] = &[
     "sound",
     "soundbank",
     "particles",
+    // a character whose materials use shader code the base game lacks (Joker: 90 of his 253) dies at match start
+    // without it ("store: no shader entry ...")
+    "shader",
 ];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

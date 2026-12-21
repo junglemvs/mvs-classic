@@ -11,7 +11,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for row in &pack.rows {
             let Some(event) = init.events.get(&row.3.to_ascii_lowercase()) else { continue };
             let bytes = banks.bytes(&event.path)?;
-            let bank: serde_json::Value = serde_json::from_slice(&bytes[8..8 + u32::from_le_bytes(bytes[4..8].try_into()?) as usize])?;
+            let bank: serde_json::Value =
+                serde_json::from_slice(&bytes[8..8 + u32::from_le_bytes(bytes[4..8].try_into()?) as usize])?;
             for media in bank["media"].as_object().into_iter().flat_map(|m| m.values()) {
                 let path = media["path"].as_str().ok_or("media without a path")?;
                 let pcm = mvs_audio::decode::load(&sounds, Default::default(), path)?;
@@ -32,7 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     std::fs::write(format!("{wavs}/{}.raw", row.3.to_ascii_lowercase()), raw)?;
                 }
                 let m = mvs_data::sound::decode_medium(&sounds.bytes(path)?, path)?.header.norm;
-                println!("{}", serde_json::json!({ "pack": item.name, "alias": row.0, "event": row.3, "rms": rms, "peak": peak, "norm": m }));
+                println!(
+                    "{}",
+                    serde_json::json!({ "pack": item.name, "alias": row.0, "event": row.3, "rms": rms, "peak": peak, "norm": m })
+                );
             }
         }
     }

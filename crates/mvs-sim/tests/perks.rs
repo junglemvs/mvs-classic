@@ -99,11 +99,15 @@ fn marceline_signature_perks() {
     use mvs_sim::fighter::anim::{MontageSlot, instance_section};
 
     bard.step(&neutral);
-    for _ in 0..15 { bard.step(&idle); }
+    for _ in 0..15 {
+        bard.step(&idle);
+    }
     let (_, section) = instance_section(&bard, f, MontageSlot::Main).expect("tap keeps playing neutral special");
     assert_eq!(bard.names.str(section), "Default", "tap plays the opening strum");
     assert_eq!(max_walk(&bard, f), base, "tapping does not give the boost");
-    for _ in 0..115 { bard.step(&idle); }
+    for _ in 0..115 {
+        bard.step(&idle);
+    }
     let mut timers = std::collections::BTreeSet::new();
     let mut charge_progress = 0.0;
     for tick in 0..96 {
@@ -137,7 +141,9 @@ fn marceline_signature_perks() {
     let x = bard.fighter(f).body.x;
     bard.fighter_mut(enemy).body.x = x + 30.0;
     assert_eq!(max_walk(&bard, enemy), enemy_base);
-    for _ in 0..490 { bard.step(&idle); }
+    for _ in 0..490 {
+        bard.step(&idle);
+    }
     assert_eq!(max_walk(&bard, f), base);
     assert_eq!(max_walk(&bard, ally), ally_base);
 
@@ -161,32 +167,48 @@ fn marceline_signature_perks() {
         }
     }
     assert!(outbound && returning);
-    let first = wind.actors.projectiles.iter().find_map(|(id, p)|
-        matches!(p.ext, ProjectileExt::MarcelineTornado { .. }).then_some(id)
-    ).expect("first tornado is still active");
+    let first = wind
+        .actors
+        .projectiles
+        .iter()
+        .find_map(|(id, p)| matches!(p.ext, ProjectileExt::MarcelineTornado { .. }).then_some(id))
+        .expect("first tornado is still active");
     wind.step(&side);
     for _ in 0..90 {
         wind.step(&idle);
-        assert!(!wind.actors.projectiles.iter().any(|(id, p)|
-            id != first && matches!(p.ext, ProjectileExt::MarcelineTornado { .. })
-        ), "a second grounded Side Special during cooldown does not spawn a tornado");
+        assert!(
+            !wind
+                .actors
+                .projectiles
+                .iter()
+                .any(|(id, p)| id != first && matches!(p.ext, ProjectileExt::MarcelineTornado { .. })),
+            "a second grounded Side Special during cooldown does not spawn a tornado"
+        );
     }
-    for _ in 0..80 { wind.step(&idle); }
-    wind.step(&side);
-    assert!((0..90).any(|_| {
+    for _ in 0..80 {
         wind.step(&idle);
-        wind.actors.projectiles.iter().any(|(_, p)| matches!(p.ext, ProjectileExt::MarcelineTornado { .. }))
-    }), "grounded Side Special spawns another tornado after five seconds");
+    }
+    wind.step(&side);
+    assert!(
+        (0..90).any(|_| {
+            wind.step(&idle);
+            wind.actors.projectiles.iter().any(|(_, p)| matches!(p.ext, ProjectileExt::MarcelineTornado { .. }))
+        }),
+        "grounded Side Special spawns another tornado after five seconds"
+    );
 
     let mut wind_air = ready("PERK_C031_PerkData_WindTunnels");
     wind_air.step(&[InputState { jump: true, ..NO_INPUT }, NO_INPUT, NO_INPUT]);
-    for _ in 0..5 { wind_air.step(&idle); }
+    for _ in 0..5 {
+        wind_air.step(&idle);
+    }
     wind_air.step(&side);
     for _ in 0..90 {
         wind_air.step(&idle);
-        assert!(!wind_air.actors.projectiles.iter().any(|(_, p)|
-            matches!(p.ext, ProjectileExt::MarcelineTornado { .. })
-        ), "aerial Side Special does not activate Zephyrus");
+        assert!(
+            !wind_air.actors.projectiles.iter().any(|(_, p)| matches!(p.ext, ProjectileExt::MarcelineTornado { .. })),
+            "aerial Side Special does not activate Zephyrus"
+        );
     }
 
     let mut mash = ready("PERK_C031_PerkData_Empress");
@@ -196,19 +218,26 @@ fn marceline_signature_perks() {
     assert!(mvs_sim::fighter::anim::montages::montage_is_active(&mash, f, side_montage));
     let next_side = mash.fighter(f).montages.marceline_ground_side_ready_at.0;
     let dodge = InputState { dodge: true, ..NO_INPUT };
-    for _ in 0..62 { mash.step(&idle); }
+    for _ in 0..62 {
+        mash.step(&idle);
+    }
     mash.step(&[dodge, NO_INPUT, NO_INPUT]);
     for frame in 0..110 {
         mash.step(if frame % 2 == 0 { &idle } else { &side });
         if mash.flow.tick < next_side {
-            assert_eq!(mash.fighter(f).montages.marceline_ground_side_ready_at.0, next_side,
-                "mashing and dodging cannot restart grounded Side Special during its lockout");
+            assert_eq!(
+                mash.fighter(f).montages.marceline_ground_side_ready_at.0,
+                next_side,
+                "mashing and dodging cannot restart grounded Side Special during its lockout"
+            );
         } else if mash.fighter(f).montages.marceline_ground_side_ready_at.0 > next_side {
             break;
         }
     }
-    assert!(mash.fighter(f).montages.marceline_ground_side_ready_at.0 > next_side,
-        "grounded Side Special can start again after the lockout");
+    assert!(
+        mash.fighter(f).montages.marceline_ground_side_ready_at.0 > next_side,
+        "grounded Side Special can start again after the lockout"
+    );
 
     let mut projectile_only = ready("PERK_C031_PerkData_Empress");
     let f = projectile_only.players[0];
@@ -221,11 +250,12 @@ fn marceline_signature_perks() {
         projectile_only.step(&[if frame == 47 { jump } else { NO_INPUT }, NO_INPUT, NO_INPUT]);
         if frame == 47 {
             let attack = projectile_only.names.get("Shaggy_Charge_Montage").unwrap();
-            assert!(mvs_sim::fighter::anim::montages::montage_is_active(&projectile_only, f, attack),
-                "an early jump input cannot cancel grounded Side Special's extended recovery");
+            assert!(
+                mvs_sim::fighter::anim::montages::montage_is_active(&projectile_only, f, attack),
+                "an early jump input cannot cancel grounded Side Special's extended recovery"
+            );
         }
-        assert!(projectile_only.fighter(enemy).holds.hold.is_none(),
-            "the grounded projectile must not trigger a bite");
+        assert!(projectile_only.fighter(enemy).holds.hold.is_none(), "the grounded projectile must not trigger a bite");
     }
     assert!(projectile_only.fighter(enemy).stats.damage > 0.0, "the projectile still hits");
 
@@ -244,10 +274,14 @@ fn marceline_signature_perks() {
         vampire.step(&idle);
         caught |= vampire.fighter(enemy).holds.hold.as_ref().is_some_and(|h| h.by == f);
         attached |= vampire.fighter(enemy).holds.hold.as_ref().is_some_and(|h| h.attached);
-        thrown |= caught && vampire.fighter(enemy).holds.hold.is_none()
+        thrown |= caught
+            && vampire.fighter(enemy).holds.hold.is_none()
             && vampire.fighter(enemy).hit.launch.as_ref().is_some_and(|hit| hit.vy > 0.0);
     }
-    assert!(caught && attached && thrown, "side special attaches its victim, slams them and bounces them off the floor at y={y}");
+    assert!(
+        caught && attached && thrown,
+        "side special attaches its victim, slams them and bounces them off the floor at y={y}"
+    );
     assert!(vampire.fighter(f).stats.damage < 30.0, "the bite throw starts healing");
 
     let mut base_air_grab = false;
@@ -258,13 +292,16 @@ fn marceline_signature_perks() {
         let x = air.fighter(f).body.x;
         air.fighter_mut(enemy).body.x = x + offset;
         air.step(&[InputState { jump: true, ..NO_INPUT }, NO_INPUT, InputState { jump: true, ..NO_INPUT }]);
-        for _ in 0..5 { air.step(&idle); }
+        for _ in 0..5 {
+            air.step(&idle);
+        }
         air.step(&side);
         let mut held = false;
         for _ in 0..60 {
             air.step(&idle);
             held |= air.fighter(enemy).holds.hold.as_ref().is_some_and(|h| h.by == f && h.attached);
-            base_air_grab |= held && air.fighter(enemy).holds.hold.is_none()
+            base_air_grab |= held
+                && air.fighter(enemy).holds.hold.is_none()
                 && air.fighter(enemy).hit.launch.as_ref().is_some_and(|hit| hit.vy > 0.0);
         }
     }

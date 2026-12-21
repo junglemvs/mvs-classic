@@ -20,8 +20,8 @@
 pub mod cache;
 pub mod chars_layer;
 pub mod layer;
-pub mod skin_mod;
 pub mod manage;
+pub mod skin_mod;
 pub mod writer;
 
 pub use cache::{Cache, CacheStats};
@@ -148,8 +148,8 @@ impl Store {
         }
         // (mods) a gameplay mod switched off in the mods window is not mounted; read once, so a switch takes effect
         // at the next start and the data and the online id stay one
-        let chars = chars_layer::open_chars(&dir, &manifest)
-            .filter(|(_, m)| !m.keys().all(|key| gameplay_off(&dir, key)));
+        let chars =
+            chars_layer::open_chars(&dir, &manifest).filter(|(_, m)| !m.keys().all(|key| gameplay_off(&dir, key)));
         let arya_off = gameplay_off(&dir, ARYA_PERKS_KEY);
         let layer = layer::open_layer(&dir, &manifest);
         let skins = skin_mod::open(&dir, &manifest);

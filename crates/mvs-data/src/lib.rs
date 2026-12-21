@@ -298,18 +298,27 @@ pub fn index(store: &mvs_store::Store) -> Result<Arc<Index>, DataError> {
 
 /// The optional Arya signature perk pack is enabled by its versioned drop-in file.
 pub fn arya_perks_enabled(store: &mvs_store::Store) -> bool {
-    !store.arya_perks_off() && store.dir().parent().is_some_and(|root| {
-        std::fs::read_to_string(root.join("mods").join("Arya-Extra-Perks.mvsperks"))
-            .is_ok_and(|text| text.trim() == "arya-extra-perks-v1")
-    })
+    !store.arya_perks_off()
+        && store.dir().parent().is_some_and(|root| {
+            std::fs::read_to_string(root.join("mods").join("Arya-Extra-Perks.mvsperks"))
+                .is_ok_and(|text| text.trim() == "arya-extra-perks-v1")
+        })
 }
 
 /// The signature perk id, buff class, name, and description for the optional Arya pack.
 pub const ARYA_EXTRA_PERKS: &[(&str, &str, &str, &str)] = &[
-    ("Perk_Arya_QuickDraw", "Buff_Arya_QuickDraw_C", "Quick Draw",
-        "Cancel normal attacks and Up Special into a ready dagger throw with Side Special."),
-    ("Perk_Arya_FallingFacade", "Buff_Arya_FallingFacade_C", "Falling Facade",
-        "Press Down in the air to fast fall during Arya’s face stun."),
+    (
+        "Perk_Arya_QuickDraw",
+        "Buff_Arya_QuickDraw_C",
+        "Quick Draw",
+        "Cancel normal attacks and Up Special into a ready dagger throw with Side Special.",
+    ),
+    (
+        "Perk_Arya_FallingFacade",
+        "Buff_Arya_FallingFacade_C",
+        "Falling Facade",
+        "Press Down in the air to fast fall during Arya’s face stun.",
+    ),
 ];
 
 /// A character key's untuned store data, cached once per store ([`shared`]).
@@ -341,7 +350,9 @@ pub fn raw_char_data(store: &mvs_store::Store, key: &str) -> Result<Arc<CharData
         let character = patched.get_or_insert_with(|| CharData::clone(&base));
         if let Some(table) = character.perks.as_mut() {
             for &(id, buff, _, _) in ARYA_EXTRA_PERKS {
-                table.perks.insert(id.to_owned(), tables::PerkEntry { buffs: vec![buff.to_owned()], spawn_on_allies: false });
+                table
+                    .perks
+                    .insert(id.to_owned(), tables::PerkEntry { buffs: vec![buff.to_owned()], spawn_on_allies: false });
                 table.buffs.entry(buff.to_owned()).or_default();
             }
         }

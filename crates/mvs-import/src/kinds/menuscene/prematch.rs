@@ -922,12 +922,7 @@ pub fn preview_list(scope: &Scope<'_, '_>) -> Result<Vec<PreviewJob>, KindError>
     let mut out = Vec::new();
     for key in roster_keys_in(scope.cx) {
         let c = character_skins(scope, &key)?;
-        out.push(PreviewJob {
-            key: key.clone(),
-            skin: String::new(),
-            path: c.skin.clone(),
-            default: String::new(),
-        });
+        out.push(PreviewJob { key: key.clone(), skin: String::new(), path: c.skin.clone(), default: String::new() });
         for s in c.further {
             let skin = asset_name(&s).to_owned();
             out.push(PreviewJob { key: key.clone(), skin, path: s, default: c.skin.clone() });

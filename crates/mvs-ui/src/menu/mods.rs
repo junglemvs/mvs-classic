@@ -851,11 +851,7 @@ impl ModsBrowser {
                 if r.on { custom_text::MODS_DISABLE } else { custom_text::MODS_ENABLE }
             });
             cx.visit::<ButtonSecondary, _>(b, |b, cx| b.set_label(cx, lbl));
-            interactor::set_interactable(
-                cx,
-                Self::button_interactor(cx, b),
-                sel.is_some() && !applying,
-            );
+            interactor::set_interactable(cx, Self::button_interactor(cx, b), sel.is_some() && !applying);
         }
         if let Some(b) = self.up_button {
             let can = sel.is_some_and(|(i, r)| !r.character && i > 0) && !applying;
@@ -1086,9 +1082,7 @@ impl ModsBrowser {
         if matches!(cx.view.session.mods.view.applied, Applied::Applying) {
             return;
         }
-        let Some(file) =
-            self.selected.and_then(|i| self.rows.get(i)).map(|r| r.data.file.clone())
-        else {
+        let Some(file) = self.selected.and_then(|i| self.rows.get(i)).map(|r| r.data.file.clone()) else {
             return;
         };
         cx.post("ui_menu_confirm");

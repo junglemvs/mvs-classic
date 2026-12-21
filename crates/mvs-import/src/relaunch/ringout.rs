@@ -139,12 +139,15 @@ fn export_one(
 ) -> Result<String, String> {
     let short = package.rsplit('/').next().unwrap_or(package).trim_end_matches(".uasset").to_owned();
     let found = exports(mount, package)?;
-    let (_, _, props) = found
+    let (_, _, props) =
+        found.into_iter().find(|(_, class, _)| class.ends_with("RingOutVfxData")).ok_or("no RingOutVfxData")?;
+    let list: Vec<&Props> = props
+        .get("ParticleEffectData")
+        .and_then(UeValue::as_array)
         .into_iter()
-        .find(|(_, class, _)| class.ends_with("RingOutVfxData"))
-        .ok_or("no RingOutVfxData")?;
-    let list: Vec<&Props> =
-        props.get("ParticleEffectData").and_then(UeValue::as_array).into_iter().flatten().filter_map(UeValue::as_struct).collect();
+        .flatten()
+        .filter_map(UeValue::as_struct)
+        .collect();
     let mut entries = Vec::new();
     let mut table = Vec::new();
     let mut materials: IndexMap<String, Vec<u8>> = IndexMap::new();

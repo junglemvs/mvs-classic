@@ -12,7 +12,8 @@ use serde_json::Value;
 
 use crate::Manifest;
 
-pub(crate) const KINDS: &[&str] = &["texture", "material", "skeleton", "mesh", "animation", "menuscene", "sound", "soundbank", "particles"];
+pub(crate) const KINDS: &[&str] =
+    &["texture", "material", "skeleton", "mesh", "animation", "menuscene", "sound", "soundbank", "particles", "shader"];
 
 /// A new variant's visual records. All four use the same SkinData asset name.
 #[derive(Clone, Debug, Deserialize)]

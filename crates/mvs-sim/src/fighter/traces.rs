@@ -762,10 +762,7 @@ fn gather_fighter(w: &mut World, f: FighterId, q: &Filter, s: &mut TraceScratch)
     let cd = &data.chars[w.names.str(ch)];
     let d = &cd.fighter;
     let root = body(w, fighter_comp(d, &mut s.key, FIGHTER_ROOT), Some(name!("Pawn"))).expect("the Pawn profile");
-    if root.on
-        && !w.fighter(f).capsule.capsule_off
-        && wants(q, root.kind, root.blocks)
-    {
+    if root.on && !w.fighter(f).capsule.capsule_off && wants(q, root.kind, root.blocks) {
         let (x, y) = (w.fighter(f).body.x, crate::fighter::body::actor_y(w, f));
         let (r, hh) = (crate::fighter::body::cap_radius(w, f), crate::fighter::body::capsule_half(w, f));
         add_capsule(&mut s.pool, x, y, r, hh, &root, name!("CollisionCylinder"), me);

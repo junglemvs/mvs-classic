@@ -58,14 +58,24 @@ fn an_installed_custom_character_keeps_its_lock() {
     let a = peer(&mut core, 0);
     say(&mut core, &a, json!({ "t": "lobby.enter", "compat": "c1" }), 0.0);
     say(&mut core, &a, json!({ "t": "lobby.setTeamStyle", "style": 0 }), 0.0);
-    say(&mut core, &a, json!({ "t": "lobby.addBot", "team": 1, "character": "shaggy", "skin": "", "difficulty": 4 }), 0.0);
+    say(
+        &mut core,
+        &a,
+        json!({ "t": "lobby.addBot", "team": 1, "character": "shaggy", "skin": "", "difficulty": 4 }),
+        0.0,
+    );
     say(&mut core, &a, json!({ "t": "lobby.setReady", "on": true }), 0.0);
     say(&mut core, &a, json!({ "t": "lobby.startMatch" }), 0.0);
     say(&mut core, &a, json!({ "t": "pm.preview", "character": "batman", "skin": "" }), 0.0);
     say(&mut core, &a, json!({ "t": "pm.lock", "character": "redx", "skin": "" }), 0.0);
     core.pump(600_000.0);
     let all = a.of("pm.all");
-    assert_eq!(all.len(), 1, "a pm.all: {:?}", a.log.lock().expect("log").got.iter().map(|m| m["t"].clone()).collect::<Vec<_>>());
+    assert_eq!(
+        all.len(),
+        1,
+        "a pm.all: {:?}",
+        a.log.lock().expect("log").got.iter().map(|m| m["t"].clone()).collect::<Vec<_>>()
+    );
     assert!(all[0].to_string().contains("redx"), "{}", all[0]);
     assert!(!all[0].to_string().contains("batman"), "{}", all[0]);
     mvs_protocol::roster::set_modded(Vec::new());

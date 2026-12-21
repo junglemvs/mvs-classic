@@ -1076,15 +1076,26 @@ fn arya_dagger_cancel(w: &mut World, f: FighterId) -> bool {
     }
     let Some(current) = w.fighter(f).montages.montage.as_ref() else { return false };
     let name = w.names.str(current.montage.name);
-    let can_cancel = name.starts_with("Arya_Attack_Normal_") || name.starts_with("Arya_Attack_Combo")
-        || matches!(name, "Arya_Attack_Special_Ground_Up_Montage" | "Arya_Attack_Special_Air_Up_Montage"
-            | "Arya_Attack_Special_Air_Up_Montage2" | "Arya_Attack_Special_Air_Up_HitMontage");
+    let can_cancel = name.starts_with("Arya_Attack_Normal_")
+        || name.starts_with("Arya_Attack_Combo")
+        || matches!(
+            name,
+            "Arya_Attack_Special_Ground_Up_Montage"
+                | "Arya_Attack_Special_Air_Up_Montage"
+                | "Arya_Attack_Special_Air_Up_Montage2"
+                | "Arya_Attack_Special_Air_Up_HitMontage"
+        );
     let dir = press_dir(w, f);
-    if !can_cancel || !matches!(dir, Dir::Fwd | Dir::Back) { return false; }
+    if !can_cancel || !matches!(dir, Dir::Fwd | Dir::Back) {
+        return false;
+    }
     let air = in_air(w, f);
     let swapped = swapped_dir(w, f, Some(Btn::Special), dir, air);
     let Some(attack) = pick_attack(w, f, Btn::Special, swapped, dir, None) else { return false };
-    if !matches!(w.names.str(attack.montage), "Arya_Attack_Special_Down_Montage" | "Arya_Attack_Air_Special_Down_Montage") {
+    if !matches!(
+        w.names.str(attack.montage),
+        "Arya_Attack_Special_Down_Montage" | "Arya_Attack_Air_Special_Down_Montage"
+    ) {
         return false;
     }
     clear_queued_attack(w, f);

@@ -242,7 +242,8 @@ impl Mods {
                 .into_iter()
                 .flat_map(|manifest| manifest.characters)
                 .map(|e| {
-                    let name = e.key.chars().take(1).flat_map(char::to_uppercase).chain(e.key.chars().skip(1)).collect();
+                    let name =
+                        e.key.chars().take(1).flat_map(char::to_uppercase).chain(e.key.chars().skip(1)).collect();
                     (e.key, name)
                 })
                 .collect();

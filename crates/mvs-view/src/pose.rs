@@ -1817,9 +1817,9 @@ fn place_view(r: &mut Rec, clips: &mut Clips, w: &World, ghost: Ghost) {
     let has = |set: &indexmap::IndexSet<Name>, t: &str| w.names.get(t).is_some_and(|n| set.contains(&n));
     let idle_clip = w.names.str(fi.anim.anim);
     let idle_bass = if matches!(idle_clip, "C031_Nav_IdleAlt_Enter" | "C031_Nav_IdleAlt") {
-        clips.get(idle_clip).and_then(|clip| {
-            crate::curves::clip_curve(clips, clip, "show_Bass", f64::from(fi.anim.anim_time))
-        })
+        clips
+            .get(idle_clip)
+            .and_then(|clip| crate::curves::clip_curve(clips, clip, "show_Bass", f64::from(fi.anim.anim_time)))
     } else {
         None
     };

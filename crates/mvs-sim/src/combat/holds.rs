@@ -90,8 +90,17 @@ pub enum HoldOwn {
     /// Buff_JakEat_C's (`chars::jake::eat_buffs`).
     JakEat(crate::chars::jake::eat_buffs::JakEatOwn),
     /// `since`, `x`, `y`: when and where she caught them, to draw them in from there.
-    MarcelineAirGrab { release_at: i32, since: i32, x: i32, y: i32 },
-    MarcelineBite { since: i32, x: i32, y: i32 },
+    MarcelineAirGrab {
+        release_at: i32,
+        since: i32,
+        x: i32,
+        y: i32,
+    },
+    MarcelineBite {
+        since: i32,
+        x: i32,
+        y: i32,
+    },
 }
 
 /// The fighter's holds.
@@ -1124,9 +1133,10 @@ pub fn hold_tick(w: &mut World, vic: FighterId) -> bool {
     let Some(h) = &w.fighter(vic).holds.hold else { return false };
     let (cls, by) = (h.cls, h.by);
     if let HoldOwn::MarcelineAirGrab { release_at, .. } = h.own {
-        let active = w.names.get("Shaggy_Air_Charge_Montage").is_some_and(|montage| {
-            crate::fighter::anim::montages::montage_is_active(w, by, montage)
-        });
+        let active = w
+            .names
+            .get("Shaggy_Air_Charge_Montage")
+            .is_some_and(|montage| crate::fighter::anim::montages::montage_is_active(w, by, montage));
         if !active || w.fighter(by).life.dead > 0.0 {
             return true;
         }
@@ -1325,7 +1335,8 @@ fn bite_place(w: &World, vic: FighterId, by: FighterId, t: i32) -> (Real, Real) 
     let reach = cap_radius(w, by) + cap_radius(w, vic);
     let feet = actor_y(w, by) - capsule_half(w, by) + capsule_half(w, vic) + 4.0;
     let mouth = (actor_y(w, by) + capsule_half(w, by) - 30.0).max(feet);
-    let part = |from: i32, to: i32| crate::math::narrow(f64::from((t - from).clamp(0, to - from)) / f64::from(to - from));
+    let part =
+        |from: i32, to: i32| crate::math::narrow(f64::from((t - from).clamp(0, to - from)) / f64::from(to - from));
     let heave = part(PULL_TICKS + 4, SLAM_FROM);
     let slam = part(SLAM_FROM, SLAM_END);
     let slam = slam * slam;

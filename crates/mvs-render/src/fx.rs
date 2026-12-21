@@ -497,9 +497,8 @@ impl Fx {
     }
 
     pub fn set_notify_palette(&mut self, prefs: &mvs_view::skins::ViewPrefs) -> Result<()> {
-        self.notify_palette = mvs_view::skins::hud_palette(&self.store)?.map(|rows| {
-            std::array::from_fn(|i| mvs_view::skins::palette_for_index_in(&rows.ui, i, prefs.bound()))
-        });
+        self.notify_palette = mvs_view::skins::hud_palette(&self.store)?
+            .map(|rows| std::array::from_fn(|i| mvs_view::skins::palette_for_index_in(&rows.ui, i, prefs.bound())));
         Ok(())
     }
 
@@ -595,9 +594,8 @@ impl Fx {
     /// once, without an entry.
     pub(crate) fn draws(&mut self, key: &str) -> Option<&FighterDraws> {
         if !self.draws.contains_key(key) {
-            let d = FighterDraws::shared(&self.store, key)
-                .map_err(|e| eprintln!("warning: the draws of {key}: {e}"))
-                .ok();
+            let d =
+                FighterDraws::shared(&self.store, key).map_err(|e| eprintln!("warning: the draws of {key}: {e}")).ok();
             self.draws.insert(key.to_owned(), d);
         }
         self.draws.get(key).and_then(Option::as_deref)
@@ -781,9 +779,15 @@ impl Fx {
             }
             active
         });
-        let on: Vec<i32> = self.pawns.keys().copied().filter(|id| {
-            !self.drain_auras.contains_key(id) && w.by_id(*id).is_some_and(|f| mvs_sim::combat::perks::lifesteal_active(w, f))
-        }).collect();
+        let on: Vec<i32> = self
+            .pawns
+            .keys()
+            .copied()
+            .filter(|id| {
+                !self.drain_auras.contains_key(id)
+                    && w.by_id(*id).is_some_and(|f| mvs_sim::combat::perks::lifesteal_active(w, f))
+            })
+            .collect();
         for id in on {
             let f = Follow::Mesh { id, rel: [0.0, 0.0, 0.0], rows: None, scale: Scale::Own };
             if let Some(h) = self.attach_to_mesh(w, id, "PS_C031_DrainAura", "None", f, &[]) {
@@ -2121,7 +2125,11 @@ impl Fx {
                 self.pawns[&id].wall = [h0, h1];
             }
             MoveFxKind::MarcelineSlam => {
-                let tint = self.trail_tint(id).unwrap_or([("TrailTint.X", 0.42), ("TrailTint.Y", 0.11), ("TrailTint.Z", 0.86)]);
+                let tint = self.trail_tint(id).unwrap_or([
+                    ("TrailTint.X", 0.42),
+                    ("TrailTint.Y", 0.11),
+                    ("TrailTint.Z", 0.86),
+                ]);
                 let at = [0.0, -x, y];
                 if self.player.spawn("PS_C031_DownAir_Impact_01_Palette", at, [0.0; 3], [1.0; 3], &tint).is_none() {
                     self.player.spawn("PS_Shaggy_SlamImpact01", at, [0.0; 3], [1.0; 3], &[]);
@@ -2137,13 +2145,7 @@ impl Fx {
                     MoveFxKind::MarcelineWindUp => 90.0,
                     _ => -90.0,
                 };
-                self.player.spawn(
-                    "PS_C023A_UmbrellaWindBurst",
-                    [0.0, -x, y],
-                    [direction, 0.0, 0.0],
-                    [0.72; 3],
-                    &[],
-                );
+                self.player.spawn("PS_C023A_UmbrellaWindBurst", [0.0, -x, y], [direction, 0.0, 0.0], [0.72; 3], &[]);
             }
             // SFX_Wall_Exit and SFX_Wall_Disable: DestroyComponent on both.
             MoveFxKind::WallOff | MoveFxKind::WallDisable => {
@@ -2202,7 +2204,9 @@ impl Fx {
             let local = p.get("UseLocalOnlineColoring").and_then(|v| v.as_bool()).unwrap_or(true);
             params.push(("Team", if local { self.team(id) } else { f64::from(self.color_index(id)) }));
         }
-        if flag(p, "UsePaletteTrailTint") && let Some(tint) = self.trail_tint(id) {
+        if flag(p, "UsePaletteTrailTint")
+            && let Some(tint) = self.trail_tint(id)
+        {
             params.extend(tint);
         }
         let (socket, loc, rot, scale) = mirror_play_vfx(p, left);

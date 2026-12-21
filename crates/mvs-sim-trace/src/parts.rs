@@ -1255,9 +1255,12 @@ fn perk_put(p: &PerkExt, x: &Wx) -> Value {
         }
         PerkExt::Detonate { latch } => obj(vec![("latch", v(latch))]),
         PerkExt::Grounded { left, charged } => obj(vec![("charged", v(charged)), ("left", v(left))]),
-        PerkExt::Empress { victim, throw_at, lifesteal_until, ready_at } => {
-            obj(vec![("victim", v(victim)), ("throwAt", v(throw_at)), ("lifestealUntil", v(lifesteal_until)), ("readyAt", v(ready_at))])
-        }
+        PerkExt::Empress { victim, throw_at, lifesteal_until, ready_at } => obj(vec![
+            ("victim", v(victim)),
+            ("throwAt", v(throw_at)),
+            ("lifestealUntil", v(lifesteal_until)),
+            ("readyAt", v(ready_at)),
+        ]),
         PerkExt::WindCooldown { ready_at } => obj(vec![("readyAt", v(ready_at))]),
         PerkExt::Bard { charged_at } => obj(vec![("chargedAt", v(charged_at))]),
     }

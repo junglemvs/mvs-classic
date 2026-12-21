@@ -608,7 +608,8 @@ fn serve_spawn(w: &mut World, f: FighterId, r: &SpawnRequest) {
             return;
         }
     };
-    if r.cls == name!("CustomProjectileB_C") && w.fighter(f).ch == name!("marceline")
+    if r.cls == name!("CustomProjectileB_C")
+        && w.fighter(f).ch == name!("marceline")
         && (truthy(&np, "MarcelineWindOnly") || !crate::combat::perks::allow_tornado(w, f))
     {
         return;

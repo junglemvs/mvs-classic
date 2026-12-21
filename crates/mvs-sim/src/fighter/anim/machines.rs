@@ -520,8 +520,7 @@ fn ground_states(w: &mut World, f: FighterId, first: &mut Option<(Real, bool)>) 
         p,
     };
     let (speed, crouch, mont, cto) = (g.speed, g.crouch, g.mont, g.cto);
-    let bass_idle = fi.ch == crate::name!("marceline")
-        && an.alt_enter.as_deref() == Some("C031_Nav_IdleAlt_Enter");
+    let bass_idle = fi.ch == crate::name!("marceline") && an.alt_enter.as_deref() == Some("C031_Nav_IdleAlt_Enter");
     let cr = g.p.ex.crouch_run.as_ref();
     let names = w.names.clone();
     let clip = |s: &Option<String>| nmo(&names, s);

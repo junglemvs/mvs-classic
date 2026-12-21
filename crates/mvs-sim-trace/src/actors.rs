@@ -282,8 +282,12 @@ fn ext_load(p: &mut Projectile, ob: &mvs_trace::Obj, l: &mut Lx, known: &mut Vec
     match &mut p.ext {
         ProjectileExt::MarcelineTornado { owner, flight } => {
             known.extend(["marcelineTornadoOwner", "marcelineTornadoFlight"]);
-            if let Some(v) = ob.get("marcelineTornadoOwner") { owner.load_value(v, l); }
-            if let Some(v) = ob.get("marcelineTornadoFlight") { flight.load_value(v, l); }
+            if let Some(v) = ob.get("marcelineTornadoOwner") {
+                owner.load_value(v, l);
+            }
+            if let Some(v) = ob.get("marcelineTornadoFlight") {
+                flight.load_value(v, l);
+            }
         }
         ProjectileExt::Plain => {}
         ProjectileExt::Grapple(g) => {

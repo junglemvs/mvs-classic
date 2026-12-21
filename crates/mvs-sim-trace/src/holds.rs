@@ -62,12 +62,16 @@ impl Plain for HoldOwn {
         match self {
             HoldOwn::None => Value::Null,
             HoldOwn::MarcelineBite { since, x: px, y } => crate::conv::obj(vec![
-                ("marcelineBiteSince", since.to_value(x)), ("x", px.to_value(x)), ("y", y.to_value(x)),
+                ("marcelineBiteSince", since.to_value(x)),
+                ("x", px.to_value(x)),
+                ("y", y.to_value(x)),
             ]),
             HoldOwn::JakEat(o) => o.to_value(x),
             HoldOwn::MarcelineAirGrab { release_at, since, x: px, y } => crate::conv::obj(vec![
-                ("marcelineReleaseAt", release_at.to_value(x)), ("since", since.to_value(x)),
-                ("x", px.to_value(x)), ("y", y.to_value(x)),
+                ("marcelineReleaseAt", release_at.to_value(x)),
+                ("since", since.to_value(x)),
+                ("x", px.to_value(x)),
+                ("y", y.to_value(x)),
             ]),
         }
     }
@@ -85,7 +89,12 @@ impl Plain for HoldOwn {
                 return;
             }
             if o.get("marcelineReleaseAt").is_some() {
-                *self = HoldOwn::MarcelineAirGrab { release_at: int("marcelineReleaseAt"), since: int("since"), x: int("x"), y: int("y") };
+                *self = HoldOwn::MarcelineAirGrab {
+                    release_at: int("marcelineReleaseAt"),
+                    since: int("since"),
+                    x: int("x"),
+                    y: int("y"),
+                };
                 return;
             }
         }

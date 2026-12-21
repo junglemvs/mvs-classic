@@ -897,7 +897,9 @@ impl Bundle {
         let pack = store.kind("ui")?;
         let path = entry_path(&pack, entry)?;
         let mut b = Bundle::parse(&pack.bytes(&path)?, &path)?;
-        if entry == "hud" && let Ok(materials) = store.kind("material") {
+        if entry == "hud"
+            && let Ok(materials) = store.kind("material")
+        {
             if let Ok(menu_path) = entry_path(&pack, "menu")
                 && let Ok(bytes) = pack.bytes(&menu_path)
                 && let Ok(menu) = serde_json::from_slice::<HudSkinCatalogue>(&bytes)
@@ -906,7 +908,9 @@ impl Bundle {
                     for variant in fighter.skins.iter().filter(|v| !v.is_default) {
                         let Some(material) = menu.materials.get(&variant.icon) else { continue };
                         let material = material_object_path(material);
-                        if !materials.has(material) { continue; }
+                        if !materials.has(material) {
+                            continue;
+                        }
                         b.materials.entry(variant.icon.clone()).or_insert_with(|| material.to_owned());
                         b.skin_portraits.entry(variant.name.clone()).or_insert_with(|| variant.icon.clone());
                     }
@@ -914,11 +918,16 @@ impl Bundle {
             }
             for skin in store.skin_mods() {
                 for variant in skin.fighters.values().flatten() {
-                    let Some(portrait) = variant.menu.get("hudPortrait").or_else(|| variant.menu.get("icon"))
-                        .and_then(Value::as_str) else { continue };
+                    let Some(portrait) =
+                        variant.menu.get("hudPortrait").or_else(|| variant.menu.get("icon")).and_then(Value::as_str)
+                    else {
+                        continue;
+                    };
                     let Some(material) = skin.materials.get(portrait) else { continue };
                     let material = material_object_path(material);
-                    if !materials.has(material) { continue; }
+                    if !materials.has(material) {
+                        continue;
+                    }
                     b.materials.entry(portrait.to_owned()).or_insert_with(|| material.to_owned());
                     b.skin_portraits.entry(variant.name.clone()).or_insert_with(|| portrait.to_owned());
                 }
@@ -1191,11 +1200,7 @@ impl Bundle {
                 .map(|(k, v)| (k, std::array::from_fn(|i| v.get(i).copied().unwrap_or(0.0) as f32)))
                 .collect(),
             // A DrawRef `<object path>?ctx=slate`: the material's object path.
-            materials: r
-                .materials
-                .into_iter()
-                .map(|(k, v)| (k, material_object_path(&v).to_owned()))
-                .collect(),
+            materials: r.materials.into_iter().map(|(k, v)| (k, material_object_path(&v).to_owned())).collect(),
             textures: r.textures,
             portraits: r.portraits,
             skin_portraits: IndexMap::new(),
