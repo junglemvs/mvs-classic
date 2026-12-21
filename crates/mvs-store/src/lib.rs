@@ -18,7 +18,9 @@
 //! broken layer is ignored with a line on stderr.
 
 pub mod cache;
+pub mod chars_layer;
 pub mod layer;
+pub mod skin_mod;
 pub mod manage;
 pub mod writer;
 
@@ -26,7 +28,6 @@ pub use cache::{Cache, CacheStats};
 pub use manage::write_manifest;
 
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -110,6 +111,10 @@ pub struct Store {
 struct Inner {
     dir: PathBuf,
     manifest: Manifest,
+    /// The opt-in custom character layer laid over the base (below visual mods): its folder and manifest.
+    chars: Option<(PathBuf, chars_layer::CharsManifest)>,
+    arya_off: bool,
+    skins: Vec<(PathBuf, skin_mod::SkinMod)>,
     /// The mod layer laid over the base: its folder and manifest.
     layer: Option<(PathBuf, layer::LayerManifest)>,
     /// The packs opened, by kind (a cache: two threads asking for one kind read its index once, another kind's
@@ -127,7 +132,8 @@ impl std::fmt::Debug for Store {
 }
 
 impl Store {
-    /// Opens the store in `dir` (its manifest read once), with its mod layer over it when that is current.
+    /// Opens the store in `dir` (its manifest read once), with its custom character layer and mod layer over it when
+    /// current.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Store> {
         let dir = dir.into();
         let file = dir.join("store.json");
@@ -140,11 +146,20 @@ impl Store {
                 format!("format {} (this reader reads {STORE_FORMAT})", manifest.format),
             ));
         }
+        // (mods) a gameplay mod switched off in the mods window is not mounted; read once, so a switch takes effect
+        // at the next start and the data and the online id stay one
+        let chars = chars_layer::open_chars(&dir, &manifest)
+            .filter(|(_, m)| !m.keys().all(|key| gameplay_off(&dir, key)));
+        let arya_off = gameplay_off(&dir, ARYA_PERKS_KEY);
         let layer = layer::open_layer(&dir, &manifest);
+        let skins = skin_mod::open(&dir, &manifest);
         Ok(Store {
             inner: Arc::new(Inner {
                 dir,
                 manifest,
+                chars,
+                arya_off,
+                skins,
                 layer,
                 packs: Cache::new(),
                 cache: Cache::new(),
@@ -161,23 +176,46 @@ impl Store {
         &self.inner.manifest
     }
 
+    /// Arya's extra perks were switched off when the store opened.
+    pub fn arya_perks_off(&self) -> bool {
+        self.inner.arya_off
+    }
+
+    /// The opt-in custom character layer laid over this store, if any.
+    pub fn chars_layer(&self) -> Option<&chars_layer::CharsManifest> {
+        self.inner.chars.as_ref().map(|(_, m)| m)
+    }
+
+    /// True when this store has custom or backported characters mounted in `<store>/chars/`.
+    pub fn has_custom_chars(&self) -> bool {
+        self.inner.chars.as_ref().is_some_and(|(_, m)| !m.characters.is_empty())
+    }
+
     /// The mod layer laid over this store, if any: its manifest (the mods it was built from, its kinds).
+    pub fn skin_mods(&self) -> impl Iterator<Item = &skin_mod::SkinMod> {
+        self.inner.skins.iter().map(|(_, skin)| skin)
+    }
+
     pub fn mods_layer(&self) -> Option<&layer::LayerManifest> {
         self.inner.layer.as_ref().map(|(_, m)| m)
     }
 
-    /// This store with no mod layer over it: every kind as the import made it from the beta. For what a match is
-    /// made from outside the kinds the layer never gives (a custom map's shapes come from its pieces' meshes), so
-    /// that it is the same with or without mods. Its packs and cache are its own; a store with no layer is itself.
+    /// This store with no custom character or mod layer over it: every kind as the import made it from the beta. For
+    /// what a match is made from outside the kinds the layer never gives (a custom map's shapes come from its pieces'
+    /// meshes), so that it is the same with or without mods. Its packs and cache are its own; a store with no layers
+    /// is itself.
     #[must_use]
     pub fn base(&self) -> Store {
-        if self.inner.layer.is_none() {
+        if self.inner.layer.is_none() && self.inner.chars.is_none() && self.inner.skins.is_empty() {
             return self.clone();
         }
         Store {
             inner: Arc::new(Inner {
                 dir: self.inner.dir.clone(),
                 manifest: self.inner.manifest.clone(),
+                chars: None,
+                skins: Vec::new(),
+                arya_off: self.inner.arya_off,
                 layer: None,
                 packs: Cache::new(),
                 cache: Cache::new(),
@@ -200,23 +238,38 @@ impl Store {
             .get(kind)
             .ok_or_else(|| StoreError::NoKind { kind: kind.to_string(), dir: self.inner.dir.clone() })?;
         self.inner.packs.get_or(kind, || {
-            let base = Pack::open(kind, self.inner.dir.join(&rec.file))?;
+            let mut pack = Pack::open(kind, self.inner.dir.join(&rec.file))?;
+            if let Some(file) = self.inner.chars.as_ref().and_then(|(dir, m)| Some(dir.join(&m.kinds.get(kind)?.file)))
+            {
+                match Pack::open(kind, &file) {
+                    Ok(c) => pack = pack.over(c),
+                    Err(e) => {
+                        eprintln!("store: the custom character layer's {kind} does not read ({e}): skipped");
+                    }
+                }
+            }
+            for (folder, skin) in &self.inner.skins {
+                let Some(extra) = skin.open_pack(folder, kind) else { continue };
+                match extra {
+                    Ok(extra) => pack = extra.over(pack),
+                    Err(error) => eprintln!("skin mod {}: {error}", skin.label),
+                }
+            }
             let over = self
                 .inner
                 .layer
                 .as_ref()
                 .filter(|_| !layer::NEVER_LAYERED.contains(&kind))
                 .and_then(|(dir, m)| Some(dir.join(&m.kinds.get(kind)?.file)));
-            Ok(match over {
-                None => base,
-                Some(file) => match Pack::open(kind, &file) {
-                    Ok(l) => base.over(l),
+            if let Some(file) = over {
+                match Pack::open(kind, &file) {
+                    Ok(l) => pack = pack.over(l),
                     Err(e) => {
                         eprintln!("store: the mod layer's {kind} does not read ({e}): the base's alone");
-                        base
                     }
-                },
-            })
+                }
+            }
+            Ok(pack)
         })
     }
 
@@ -265,21 +318,30 @@ pub struct Pack {
 
 impl Pack {
     pub fn open(kind: &str, path: impl Into<PathBuf>) -> Result<Pack> {
+        Pack::open_part(kind, path, 0, None)
+    }
+
+    /// The pack lying `length` bytes from `start` inside the file at `path` (all of it from `start` for `None`).
+    pub fn open_part(kind: &str, path: impl Into<PathBuf>, start: u64, length: Option<u64>) -> Result<Pack> {
         let path = path.into();
         let io = |e| StoreError::Io(path.clone(), e);
         let bad = |why: String| StoreError::Format(path.clone(), why);
-        let mut file = File::open(&path).map_err(io)?;
-        let len = file.metadata().map_err(io)?.len();
+        let file = File::open(&path).map_err(io)?;
+        let whole = file.metadata().map_err(io)?.len();
+        let len = length.unwrap_or_else(|| whole.saturating_sub(start));
+        if start.checked_add(len).is_none_or(|end| end > whole) {
+            return Err(bad(format!("{len} bytes at {start} lie outside the file's {whole}")));
+        }
         if len < HEAD.len() as u64 + FOOTER {
             return Err(bad(format!("{len} bytes, too short for a pack")));
         }
         let mut head = [0u8; 8];
-        file.read_exact(&mut head).map_err(io)?;
+        read_at(&file, &mut head, start).map_err(io)?;
         if &head != HEAD {
             return Err(bad("not a pack (no MVSPACK2)".into()));
         }
         let mut foot = [0u8; FOOTER as usize];
-        read_at(&file, &mut foot, len - FOOTER).map_err(io)?;
+        read_at(&file, &mut foot, start + len - FOOTER).map_err(io)?;
         if &foot[16..24] != FOOT {
             return Err(bad("no MVSPIDX2 footer".into()));
         }
@@ -289,7 +351,7 @@ impl Pack {
             return Err(bad(format!("index at {index_offset} of {index_len} bytes in a {len}-byte pack")));
         }
         let mut raw = vec![0u8; index_len as usize];
-        read_at(&file, &mut raw, index_offset as u64).map_err(io)?;
+        read_at(&file, &mut raw, start + index_offset as u64).map_err(io)?;
         let mut r = Cursor { b: &raw, at: 0 };
         let short = || bad("index cut short".into());
         let count = r.u32().ok_or_else(short)? as usize;
@@ -318,7 +380,7 @@ impl Pack {
             if content_type as usize >= types.len() {
                 return Err(bad(format!("{p}: content type {content_type} of {}", types.len())));
             }
-            index.insert(p, EntryRecord { offset: offset as u64, length, size, content_type, codec });
+            index.insert(p, EntryRecord { offset: start + offset as u64, length, size, content_type, codec });
         }
         if r.at != raw.len() {
             return Err(bad(format!("{} bytes after the index's last entry", raw.len() - r.at)));
@@ -327,7 +389,7 @@ impl Pack {
     }
 
     /// This pack with `layer`'s entries over it: a path of both reads the layer's, the paths are the union in path
-    /// order.
+    /// order. Calling `over` repeatedly stacks layers (a later layer wins over earlier ones).
     pub fn over(mut self, layer: Pack) -> Pack {
         let mut added = false;
         for (p, e) in &layer.index {
@@ -339,7 +401,10 @@ impl Pack {
         if added {
             self.index.sort_by(|a, _, b, _| writer::cmp_utf16(a, b));
         }
-        self.layer = Some(Box::new(layer));
+        self.layer = Some(Box::new(match self.layer.take() {
+            Some(existing) => existing.over(layer),
+            None => layer,
+        }));
         self
     }
 
@@ -530,4 +595,115 @@ mod tests {
             }
         });
     }
+
+    #[test]
+    fn chars_layer_stacks_under_visual_mods_and_allows_gamedata() {
+        let dir = std::env::temp_dir().join(format!("mvs-store-chars-layer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let write_pack = |folder: &Path, file: &str, entries: &[(&str, &[u8])]| -> KindRecord {
+            std::fs::create_dir_all(folder).unwrap();
+            let mut w = writer::PackWriter::create(&folder.join(file)).unwrap();
+            for (path, bytes) in entries {
+                w.add(path, "application/octet-stream", bytes).unwrap();
+            }
+            let stats = w.finish().unwrap();
+            KindRecord {
+                version: 1,
+                file: file.into(),
+                entries: stats.entries,
+                bytes: stats.bytes,
+                failed: 0,
+                partial: false,
+                reads: Default::default(),
+            }
+        };
+
+        let base_gd = write_pack(&dir, "gamedata@1-a.pack", &[("/GameData/Char/shaggy.shaggy", b"beta")]);
+        let base_tex = write_pack(&dir, "texture@1-a.pack", &[("/T/shared", b"beta-tex")]);
+        let base_manifest = Manifest {
+            format: STORE_FORMAT,
+            build_id: "b1".into(),
+            catalog: None,
+            catalog_version: None,
+            kinds: [("gamedata".into(), base_gd), ("texture".into(), base_tex)].into_iter().collect(),
+        };
+        write_manifest(&dir, &base_manifest).unwrap();
+
+        let base_map: IndexMap<String, String> =
+            base_manifest.kinds.iter().map(|(k, r)| (k.clone(), r.file.clone())).collect();
+
+        // Opt-in custom characters layer adds a custom gamedata entry and custom textures.
+        let cdir = chars_layer::chars_dir(&dir);
+        let chars_gd = write_pack(&cdir, "gamedata@1-c.pack", &[("/GameData/Char/marceline.marceline", b"custom")]);
+        let chars_tex =
+            write_pack(&cdir, "texture@1-c.pack", &[("/T/shared", b"char-tex"), ("/T/marceline", b"marceline-tex")]);
+        chars_layer::write_chars(
+            &cdir,
+            &chars_layer::CharsManifest {
+                format: chars_layer::CHARS_FORMAT,
+                build_id: "b1".into(),
+                characters: vec![chars_layer::CharsEntry {
+                    key: "marceline".into(),
+                    file: "marceline.pak".into(),
+                    bytes: 10,
+                    hash: "00".into(),
+                    modified: 1,
+                }],
+                base: base_map.clone(),
+                kinds: [("gamedata".into(), chars_gd), ("texture".into(), chars_tex)].into_iter().collect(),
+            },
+        )
+        .unwrap();
+
+        // Visual mods layer sits on top for textures, but must still be ignored for gamedata.
+        let mdir = layer::layer_dir(&dir);
+        let mod_gd = write_pack(&mdir, "gamedata@1-m.pack", &[("/GameData/Char/shaggy.shaggy", b"hacked")]);
+        let mod_tex = write_pack(&mdir, "texture@1-m.pack", &[("/T/marceline", b"modded-marceline-tex")]);
+        layer::write_layer(
+            &mdir,
+            &layer::LayerManifest {
+                format: layer::LAYER_FORMAT,
+                build_id: "b1".into(),
+                mods: vec![],
+                base: base_map,
+                kinds: [("gamedata".into(), mod_gd), ("texture".into(), mod_tex)].into_iter().collect(),
+            },
+        )
+        .unwrap();
+
+        let store = Store::open(&dir).unwrap();
+        assert!(store.has_custom_chars());
+        let gd = store.kind("gamedata").unwrap();
+        assert_eq!(gd.bytes("/GameData/Char/shaggy.shaggy").unwrap(), b"beta");
+        assert_eq!(gd.bytes("/GameData/Char/marceline.marceline").unwrap(), b"custom");
+
+        let tex = store.kind("texture").unwrap();
+        assert_eq!(tex.bytes("/T/shared").unwrap(), b"char-tex");
+        assert_eq!(tex.bytes("/T/marceline").unwrap(), b"modded-marceline-tex");
+        assert_eq!(tex.paths().collect::<Vec<_>>(), ["/T/marceline", "/T/shared"]);
+
+        // Store::base() strips both custom characters and visual mods.
+        let base = store.base();
+        assert!(!base.has_custom_chars());
+        assert!(!base.kind("gamedata").unwrap().has("/GameData/Char/marceline.marceline"));
+        assert_eq!(base.kind("texture").unwrap().bytes("/T/shared").unwrap(), b"beta-tex");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The key of Arya's extra perks among the switchable gameplay mods (a custom character's is its roster key).
+pub const ARYA_PERKS_KEY: &str = "arya-perks";
+
+/// A gameplay mod of the data folder that holds the store `store_dir` is switched off: its own switch
+/// (`mods/<key>.off`), or all mods are (`mods.json`).
+pub fn gameplay_off(store_dir: &Path, key: &str) -> bool {
+    let Some(data) = store_dir.parent() else { return false };
+    data.join("mods").join(format!("{key}.off")).exists()
+        || std::fs::read_to_string(data.join("mods.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .is_some_and(|v| v["use_mods"] == false)
 }

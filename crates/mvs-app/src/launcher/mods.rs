@@ -12,7 +12,7 @@ use std::time::{Instant, SystemTime};
 
 use mvs_pak::mods::{ModList, ModReport, display_name, mod_paks, scan};
 use mvs_release::zip;
-use mvs_ui::launcher::mods::{Applied, ModFile, ModsView, on_count, rows};
+use mvs_ui::launcher::mods::{Applied, ModFile, ModRow, ModsView, on_count, rows};
 use mvs_ui::launcher::{Note, Tone, words as w};
 
 /// The folder is looked at this often, s.
@@ -58,6 +58,9 @@ pub struct Mods {
     /// The folders inside the mods folder's folders that hold a `.pak` (too deep to be listed).
     deep: Vec<String>,
     report: Option<ModReport>,
+    characters: Vec<ModRow>,
+    /// The store the game opened, when it is not the data folder's own.
+    store: Option<PathBuf>,
     /// What the last add did, and a list that could not be saved.
     notes: Vec<Note>,
     /// The list's or the files' changes so far, and the count the last state answer was asked at: the layer's state
@@ -123,6 +126,8 @@ impl Mods {
             seen: Vec::new(),
             deep: Vec::new(),
             report: None,
+            characters: Vec::new(),
+            store: None,
             notes: Vec::new(),
             changes: 0,
             answered: 0,
@@ -168,6 +173,9 @@ impl Mods {
             changed = true;
             self.save();
         }
+        if self.read_gameplay() {
+            changed = true;
+        }
         if seen != self.seen {
             changed = true;
         }
@@ -177,6 +185,13 @@ impl Mods {
         self.seen = seen;
         self.deep = deep;
         changed
+    }
+
+    /// Re-reads `mods.json` from disk and brings it in line with the mods folder (picks up edits made outside this
+    /// process).
+    pub fn reload(&mut self) {
+        self.list = ModList::load(&self.file);
+        self.rescan();
     }
 
     /// The look of each second, and an add that ended; true when the list or a file changed.
@@ -212,6 +227,43 @@ impl Mods {
     /// The report of the layer in `store`, read again (after an apply).
     pub fn read_report(&mut self, store: &Path) {
         self.report = mvs_import::mods::read_report(store);
+        self.store = Some(store.to_path_buf());
+        self.read_gameplay();
+    }
+
+    /// The gameplay mods' rows (custom characters, Arya's extra perks), each with its switch. True when they changed.
+    fn read_gameplay(&mut self) -> bool {
+        let data = self.dir.parent().unwrap_or(&self.dir);
+        let store = self.store.clone().unwrap_or_else(|| data.join("store"));
+        let mut found: Vec<(String, String)> =
+            mvs_store::chars_layer::read_chars(&mvs_store::chars_layer::chars_dir(&store))
+                .ok()
+                .flatten()
+                .into_iter()
+                .flat_map(|manifest| manifest.characters)
+                .map(|e| {
+                    let name = e.key.chars().take(1).flat_map(char::to_uppercase).chain(e.key.chars().skip(1)).collect();
+                    (e.key, name)
+                })
+                .collect();
+        if self.dir.join("Arya-Extra-Perks.mvsperks").is_file() {
+            found.push((mvs_store::ARYA_PERKS_KEY.to_owned(), "Arya extra perks".to_owned()));
+        }
+        let rows: Vec<ModRow> = found
+            .into_iter()
+            .map(|(key, name)| ModRow {
+                on: !self.dir.join(format!("{key}.off")).exists(),
+                file: format!("character:{key}"),
+                name,
+                character: true,
+                applied: true,
+                changes: "Gameplay mod: restart the game after switching".to_owned(),
+                ..ModRow::default()
+            })
+            .collect();
+        let changed = rows != self.characters;
+        self.characters = rows;
+        changed
     }
 
     /// The "Use mods" switch set.
@@ -227,7 +279,29 @@ impl Mods {
         self.set_use(!self.list.use_mods);
     }
 
+    pub(crate) fn use_mods(&self) -> bool {
+        self.list.use_mods
+    }
+
+    pub(crate) fn gameplay_enabled(&self, file: &str) -> bool {
+        self.characters.iter().any(|row| row.file == file && row.on)
+    }
+
+    pub(crate) fn has_enabled_gameplay(&self) -> bool {
+        self.characters.iter().any(|row| row.on)
+    }
+
     pub fn toggle(&mut self, file: &str) {
+        if let Some(key) = file.strip_prefix("character:") {
+            let off = self.dir.join(format!("{key}.off"));
+            let done = if off.exists() { std::fs::remove_file(&off) } else { std::fs::write(&off, "off\n") };
+            if let Err(e) = done {
+                self.notes.push(Note::new(w::mods_not_saved(&e.to_string()), Tone::Bad));
+            }
+            self.read_gameplay();
+            self.changed();
+            return;
+        }
         if let Some(e) = self.list.mods.iter_mut().find(|m| m.file == file) {
             e.on = !e.on;
             self.changed();
@@ -299,10 +373,12 @@ impl Mods {
         for n in &self.deep {
             notes.push(Note::new(w::deep_pak(n), Tone::Warn));
         }
+        let mut rows = rows(&self.list, &files, self.report.as_ref());
+        rows.extend(self.characters.iter().cloned());
         ModsView {
             use_mods: self.list.use_mods,
             folder: self.dir.display().to_string(),
-            rows: rows(&self.list, &files, self.report.as_ref()),
+            rows,
             applied,
             notes,
             on: on_count(&self.list),

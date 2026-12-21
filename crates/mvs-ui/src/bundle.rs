@@ -34,6 +34,7 @@ pub struct Bundle {
     pub palette_defaults: IndexMap<String, [f32; 4]>,
     /// Each ported character's CharacterSelectPortraitMaterial by the port's character name (the hud bundle).
     pub portraits: IndexMap<String, String>,
+    pub skin_portraits: IndexMap<String, String>,
     /// The Game target's strings the graphs set at run time, by key.
     pub texts: IndexMap<String, String>,
     /// The UI materials a brush or a graph names: the bundle's name -> the material's object path.
@@ -840,6 +841,19 @@ struct TexturesOnly {
     textures: IndexMap<String, TextureInfo>,
 }
 
+#[derive(Deserialize)]
+struct HudSkinCatalogue {
+    fighters: IndexMap<String, HudSkinFighter>,
+    #[serde(default)]
+    materials: IndexMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct HudSkinFighter {
+    #[serde(default)]
+    skins: Vec<SkinInfo>,
+}
+
 /// The ui kind's entry path of `entry` (`hud`, `menu`).
 /// The stages of `stages` (the gamedata kind's, by level) that hold a big match, per team style (Versus plays as
 /// 2v2): each stage's data is the store's one copy, which `stage_levels` has read already.
@@ -873,13 +887,105 @@ fn entry_path(pack: &mvs_store::Pack, entry: &str) -> Result<String> {
         .ok_or_else(|| Error::Format { what: format!("ui {entry}"), why: "the ui kind has no such entry".into() })
 }
 
+fn material_object_path(reference: &str) -> &str {
+    reference.split_once('?').map_or(reference, |(path, _)| path)
+}
+
 impl Bundle {
     /// The ui kind's entry `entry` (`hud`, `menu`): the bundle and its textures' paths.
     pub fn load(store: &mvs_store::Store, entry: &str) -> Result<Bundle> {
         let pack = store.kind("ui")?;
         let path = entry_path(&pack, entry)?;
         let mut b = Bundle::parse(&pack.bytes(&path)?, &path)?;
-        if b.menu.is_some() {
+        if entry == "hud" && let Ok(materials) = store.kind("material") {
+            if let Ok(menu_path) = entry_path(&pack, "menu")
+                && let Ok(bytes) = pack.bytes(&menu_path)
+                && let Ok(menu) = serde_json::from_slice::<HudSkinCatalogue>(&bytes)
+            {
+                for fighter in menu.fighters.values() {
+                    for variant in fighter.skins.iter().filter(|v| !v.is_default) {
+                        let Some(material) = menu.materials.get(&variant.icon) else { continue };
+                        let material = material_object_path(material);
+                        if !materials.has(material) { continue; }
+                        b.materials.entry(variant.icon.clone()).or_insert_with(|| material.to_owned());
+                        b.skin_portraits.entry(variant.name.clone()).or_insert_with(|| variant.icon.clone());
+                    }
+                }
+            }
+            for skin in store.skin_mods() {
+                for variant in skin.fighters.values().flatten() {
+                    let Some(portrait) = variant.menu.get("hudPortrait").or_else(|| variant.menu.get("icon"))
+                        .and_then(Value::as_str) else { continue };
+                    let Some(material) = skin.materials.get(portrait) else { continue };
+                    let material = material_object_path(material);
+                    if !materials.has(material) { continue; }
+                    b.materials.entry(portrait.to_owned()).or_insert_with(|| material.to_owned());
+                    b.skin_portraits.entry(variant.name.clone()).or_insert_with(|| portrait.to_owned());
+                }
+            }
+        }
+        if let Some(menu) = &mut b.menu {
+            for skin in store.skin_mods() {
+                for (name, material) in &skin.materials {
+                    b.materials.entry(name.clone()).or_insert_with(|| material_object_path(material).to_owned());
+                }
+                for (name, value) in &skin.textures {
+                    if let Ok(info) = serde_json::from_value::<TextureInfo>(value.clone()) {
+                        b.textures.entry(name.clone()).or_insert(info);
+                    }
+                }
+                for added in &skin.announcers {
+                    let Ok(item) = serde_json::from_value::<CosmeticItem>(added.menu.clone()) else { continue };
+                    if !menu.cosmetics.announcer.iter().any(|old| old.slug == item.slug) {
+                        menu.cosmetics.announcer.push(item);
+                    }
+                }
+                for added in skin.ringouts.values() {
+                    let Ok(item) = serde_json::from_value::<CosmeticItem>(added.menu.clone()) else { continue };
+                    if !menu.cosmetics.ringout.iter().any(|old| old.slug == item.slug) {
+                        menu.cosmetics.ringout.push(item);
+                    }
+                }
+                for (key, pack) in &skin.taunts {
+                    for row in &pack.menu {
+                        let Ok(item) = serde_json::from_value::<CosmeticItem>(row.clone()) else { continue };
+                        let slug = item.slug.clone();
+                        if !menu.cosmetics.taunt.iter().any(|old| old.slug == slug) {
+                            menu.cosmetics.taunt.push(item);
+                        }
+                        for character in menu.cosmetics.characters.values_mut().filter(|c| &c.key == key) {
+                            if !character.taunts.contains(&slug) {
+                                character.taunts.push(slug.clone());
+                            }
+                        }
+                    }
+                }
+                for (key, variants) in &skin.fighters {
+                    let Some(fighter) = menu.fighters.get_mut(key) else { continue };
+                    for variant in variants {
+                        let Ok(skin) = serde_json::from_value::<SkinInfo>(variant.menu.clone()) else { continue };
+                        if !fighter.skins.iter().any(|old| old.name == variant.name || old.slug == skin.slug) {
+                            fighter.skins.push(skin);
+                        }
+                    }
+                }
+            }
+            if mvs_data::arya_perks_enabled(store)
+                && let Some(arya) = menu.fighters.get_mut("arya")
+                && let Some(signature) = arya.perks.as_mut().and_then(|perks| perks.lists.get_mut(3))
+            {
+                for (index, &(id, _, name, description)) in mvs_data::ARYA_EXTRA_PERKS.iter().enumerate() {
+                    let original = if index == 0 { "Perk_Arya_EnrageAllies" } else { "Perk_Arya_Trophy" };
+                    let perk = PerkInfo {
+                        slug: if index == 0 { "perk_arya_quickdraw" } else { "perk_arya_falling_facade" }.into(),
+                        name: name.into(),
+                        description: description.into(),
+                        ..menu.perks.get(original).cloned().unwrap_or_default()
+                    };
+                    menu.perks.insert(id.to_owned(), perk);
+                    signature.push(id.to_owned());
+                }
+            }
             b.stages = mvs_data::stage_levels(store)
                 .map_err(|e| Error::Format { what: "gamedata stages".into(), why: e.to_string() })?;
             b.big_stages = big_stages(store, &b.stages)?;
@@ -1088,13 +1194,11 @@ impl Bundle {
             materials: r
                 .materials
                 .into_iter()
-                .map(|(k, v)| {
-                    let p = v.split('?').next().unwrap_or("").to_string();
-                    (k, p)
-                })
+                .map(|(k, v)| (k, material_object_path(&v).to_owned()))
                 .collect(),
             textures: r.textures,
             portraits: r.portraits,
+            skin_portraits: IndexMap::new(),
             texts: r.texts,
             input_icons: r.input_icons,
             hud_soft_textures: if menu.is_none() { r.soft_textures } else { Vec::new() },

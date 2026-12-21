@@ -305,6 +305,7 @@ fn list(
         y += c.para(Face::Body, 14., 21., x, y, wd, w::MOD_PRIORITY, DIM) + 13.;
     }
     let n = v.rows.len();
+    let reorderable = v.rows.iter().filter(|row| !row.character).count();
     // The rows' places first: the drag's landing place is the row the pointer is over.
     let mut tops = Vec::with_capacity(n);
     let mut ty = y;
@@ -357,10 +358,10 @@ fn list(
             c.framed([x, top, wd, h], Fill::Solid(rgba(255, 255, 255, 0.015)), 1.0, LINE, 12.0);
             continue;
         }
-        let ctl = row_controls(c, row, k, n, x, wd, top, h, false, v.use_mods, out);
+        let ctl = row_controls(c, row, k, reorderable, x, wd, top, h, false, v.use_mods, out);
         let rect = [x, top, wd, h];
         let over_ctl = ctl.iter().any(|r| c.hover(*r));
-        if pressed && c.hover(rect) && !over_ctl {
+        if !row.character && pressed && c.hover(rect) && !over_ctl {
             st.drag = Some(Drag { file: row.file.clone(), from: k, y0: at.map_or(0.0, |p| p[1]), moved: false });
         }
         if !over_ctl && !released_drag && held.as_ref().is_none_or(|d| !d.moved) && c.clicked(rect) {
@@ -453,10 +454,15 @@ fn row_controls(
     let ctl = vec![[up_x, ay, ARROW, ARROW], [down_x, ay, ARROW, ARROW], [sw_x, cy, TOGGLE[0], TOGGLE[1]]];
     let sw = c.width(Face::Body, 14.0, 0.0, &row.size);
     c.text(Face::Body, 14.0, size_x + SIZE_W - sw, top + 32.0 - 11.0, 20.0, &row.size, DIM);
-    let up = arrow(c, up_x, ay, true, lifted || k == 0);
-    let down = arrow(c, down_x, ay, false, lifted || k + 1 >= n);
-    // (with All mods off every mod's switch shows off and waits; each keeps its own choice for when it is back on)
-    let switched = toggle(c, sw_x, cy, row.on, !all_on);
+    let (up, down, switched) = if row.character {
+        (false, false, toggle(c, sw_x, cy, row.on, !all_on))
+    } else {
+        (
+            arrow(c, up_x, ay, true, lifted || k == 0),
+            arrow(c, down_x, ay, false, lifted || k + 1 >= n),
+            toggle(c, sw_x, cy, row.on, !all_on),
+        )
+    };
     if !lifted {
         if up {
             out.push(Action::MoveMod(row.file.clone(), k - 1));
@@ -491,7 +497,7 @@ fn row_controls(
         c.text_cut(Face::Body, 13.5, tx + 12.0, my, MARK_H, &text, tone(t, DIM), wd - (tx - x) - 28.0);
         my += MARK_H;
     }
-    ctl
+    if row.character { Vec::new() } else { ctl }
 }
 
 /// The opened mod: back to the list, its name and file, its problems in full, its files; the y after it.

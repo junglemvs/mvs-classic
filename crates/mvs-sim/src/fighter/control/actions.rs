@@ -1034,6 +1034,9 @@ pub(super) fn press_turn(w: &mut World, f: FighterId, b: Btn, many: bool) -> boo
     let was_evading = w.fighter(f).evade.evading;
     // ButtonPress -> InputTriggered_Event, before the windows and the free action
     press_input(w, f, b);
+    if b == Btn::Special && arya_dagger_cancel(w, f) {
+        return true;
+    }
     late_press(w, f, Some(b), many, None);
     if has_attack_inst(w, f) {
         let done = window_press(w, f, b, false);
@@ -1062,6 +1065,36 @@ pub(super) fn press_turn(w: &mut World, f: FighterId, b: Btn, many: bool) -> boo
     }
     free_action(w, f, b);
     false
+}
+
+/// The optional Arya perk selects only the regular, ready dagger throw from the stock attack table.
+fn arya_dagger_cancel(w: &mut World, f: FighterId) -> bool {
+    if w.fighter(f).ch != crate::name!("arya")
+        || !crate::combat::buffs::has_buff(w, f, crate::name!("Buff_Arya_QuickDraw_C"))
+    {
+        return false;
+    }
+    let Some(current) = w.fighter(f).montages.montage.as_ref() else { return false };
+    let name = w.names.str(current.montage.name);
+    let can_cancel = name.starts_with("Arya_Attack_Normal_") || name.starts_with("Arya_Attack_Combo")
+        || matches!(name, "Arya_Attack_Special_Ground_Up_Montage" | "Arya_Attack_Special_Air_Up_Montage"
+            | "Arya_Attack_Special_Air_Up_Montage2" | "Arya_Attack_Special_Air_Up_HitMontage");
+    let dir = press_dir(w, f);
+    if !can_cancel || !matches!(dir, Dir::Fwd | Dir::Back) { return false; }
+    let air = in_air(w, f);
+    let swapped = swapped_dir(w, f, Some(Btn::Special), dir, air);
+    let Some(attack) = pick_attack(w, f, Btn::Special, swapped, dir, None) else { return false };
+    if !matches!(w.names.str(attack.montage), "Arya_Attack_Special_Down_Montage" | "Arya_Attack_Air_Special_Down_Montage") {
+        return false;
+    }
+    clear_queued_attack(w, f);
+    free_rotation(w, f, forced_press(w, f), dir);
+    add_recent_attack(w, f, Btn::Special, Some(attack.montage));
+    attack_begin(w, f, true);
+    w.fighter_mut(f).abilities.attack_slot = attack.ability_slot.unwrap_or(-1);
+    start_montage(w, f, attack.montage, &PROXY_ATTACK, None);
+    trigger_air_special_cost(w, f, true, attack.conditions.as_deref());
+    true
 }
 
 /// `pawnPresses`: the pawn's own press handling (`CharHooks::pressed`) on a frame `actions`
@@ -1693,7 +1726,7 @@ pub(super) fn first_row(w: &mut World, f: FighterId, table: &[AttackEntry], btn:
             conditions: Some(t.conditions.iter().flatten().map(|c| data_name(w, c)).collect()),
             ability_slot: t.ability_slot,
         };
-        if row_ok(w, f, &r) {
+        if crate::fighter::anim::montages::attack_ready(w, f, &t.attack_montage) && row_ok(w, f, &r) {
             return Some(t.clone());
         }
     }

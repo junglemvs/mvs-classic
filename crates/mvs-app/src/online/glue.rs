@@ -66,7 +66,12 @@ fn eos_files_from(
     {
         return Some((dll, credentials));
     }
-    let dir = exe_dir?;
+    let mut dir = exe_dir?;
+    if !dir.join(EOS_LIBRARY).is_file()
+        && let Some(game) = mvs_release::addon_game_dir(&dir)
+    {
+        dir = game;
+    }
     let dll = dir.join(EOS_LIBRARY);
     let credentials = mvs_release::EOS_CREDENTIALS.split('/').fold(dir, |p, part| p.join(part));
     (dll.is_file() && credentials.is_file()).then_some((dll, credentials))
@@ -543,6 +548,55 @@ fn hash53(s: &str) -> String {
     h1 = (h1 ^ (h1 >> 16)).wrapping_mul(2_246_822_507) ^ (h2 ^ (h2 >> 13)).wrapping_mul(3_266_489_909);
     h2 = (h2 ^ (h2 >> 16)).wrapping_mul(2_246_822_507) ^ (h1 ^ (h1 >> 13)).wrapping_mul(3_266_489_909);
     format!("{:014x}", (u64::from(h2 & 0x1f_ffff) << 32) + u64::from(h1))
+}
+
+/// (mods) What this install's mods add to the online ids: a suffix on the compatibility id for the gameplay mods
+/// (custom characters, their tuning, Arya's extra perks), so only games with the same ones meet; and the cosmetic
+/// packs' id ('' none), which only decides whether modded taunts play.
+pub fn mod_ids(store: &mvs_store::Store) -> (String, String) {
+    mvs_protocol::roster::set_modded(
+        store
+            .chars_layer()
+            .into_iter()
+            .flat_map(|m| &m.characters)
+            .filter(|c| !c.hash.starts_with("off-"))
+            .map(|c| c.key.clone())
+            .collect(),
+    );
+    let mut game = String::new();
+    for c in store.chars_layer().into_iter().flat_map(|m| &m.characters) {
+        game.push_str(&format!("{}:{};", c.key, c.bytes));
+    }
+    if !game.is_empty()
+        && let Some(mods) = store.dir().parent().map(|root| root.join("mods"))
+    {
+        let mut tunes: Vec<_> = std::fs::read_dir(mods)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.to_string_lossy().ends_with(".tune.json"))
+            .collect();
+        tunes.sort();
+        for t in tunes {
+            game.push_str(&std::fs::read_to_string(t).unwrap_or_default());
+        }
+    }
+    if mvs_data::arya_perks_enabled(store) {
+        game.push_str("arya-extra-perks-v1;");
+    }
+    let suffix = if game.is_empty() {
+        String::new()
+    } else {
+        format!("-g{}", hash53(&format!("{game}|{}", env!("MVS_SIM_SOURCE"))))
+    };
+    let mut taunts: Vec<String> = store
+        .skin_mods()
+        .flat_map(|s| s.taunts.iter().flat_map(|(k, p)| p.table.keys().map(move |n| format!("{k}/{n}"))))
+        .collect();
+    taunts.extend(store.skin_mods().flat_map(|s| s.ringouts.keys().cloned()));
+    taunts.sort();
+    let cos = if taunts.is_empty() { String::new() } else { hash53(&taunts.join(";")) };
+    (suffix, cos)
 }
 
 /// The compatibility id: what must be equal for two games to resolve the server's choices alike and

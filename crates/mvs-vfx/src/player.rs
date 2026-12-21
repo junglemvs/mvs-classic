@@ -76,6 +76,8 @@ pub struct Player {
     /// The kind's systems outside the index by their package's short name: the build object path (a block of the
     /// scenery names its systems by short name; VfxPlayer.addSystems registers them from the entry's `systems`).
     by_short: IndexMap<String, String>,
+    /// (mods) Systems a mod added under another bind version's folder: object path to entry path.
+    elsewhere: IndexMap<String, String>,
     /// The material kind: an emitter whose material it holds is kept.
     materials: std::sync::Arc<Pack>,
     templates: IndexMap<String, Option<Loaded>>,
@@ -134,7 +136,15 @@ impl Player {
                 .entry(package[package.rfind('/').map_or(0, |k| k + 1)..].to_string())
                 .or_insert_with(|| object.to_string());
         }
+        let mut elsewhere = IndexMap::new();
+        for p in particles.paths().filter(|p| p.starts_with("/Particles/") && !p.starts_with(dir.as_str())) {
+            let object = p["/Particles/".len()..].find('/').map(|k| &p["/Particles/".len() + k..]);
+            if let Some(object) = object.filter(|o| !o.ends_with(INDEX_NAME)) {
+                elsewhere.insert(object.to_string(), p.to_string());
+            }
+        }
         Ok(Player {
+            elsewhere,
             store: store.clone(),
             particles,
             meshes,
@@ -233,9 +243,9 @@ impl Player {
             Some((name, r)) => Some((name.as_str(), format!("{}{}", self.dir, r.path))),
             None => {
                 let object = if system.starts_with('/') { system } else { self.by_short.get(system)? };
-                let path = format!("{}{object}", self.dir);
+                let mut path = format!("{}{object}", self.dir);
                 if !self.particles.has(&path) {
-                    return None;
+                    path = self.elsewhere.get(object)?.clone();
                 }
                 let system = object;
                 let package = system.split('.').next().unwrap_or(system);

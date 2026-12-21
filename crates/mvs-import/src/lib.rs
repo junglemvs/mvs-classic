@@ -15,6 +15,7 @@
 //!   mod layer over the player's mod paks.
 
 pub mod catalog;
+pub mod custom_chars;
 pub mod deps;
 pub mod fighter_port;
 pub mod game;
@@ -26,5 +27,6 @@ pub mod lock;
 pub mod mods;
 pub mod objview;
 pub mod reads;
+pub mod relaunch;
 pub mod run;
 pub mod stage_levels;

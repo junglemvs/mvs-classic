@@ -222,6 +222,11 @@ pub struct Cx<'a> {
 }
 
 impl Cx<'_> {
+    /// Extra custom or backported fighters registered for this import run (empty for a vanilla run).
+    pub fn extra_roster(&self) -> Arc<crate::fighter_port::ExtraRoster> {
+        self.shared.get_or_init(crate::fighter_port::ExtraRoster::default)
+    }
+
     /// The mod import's list of what it leaves out of an entry instead of failing it; None in a plain import, which
     /// fails the entry.
     pub fn left_out(&self) -> Option<Arc<LeftOut>> {

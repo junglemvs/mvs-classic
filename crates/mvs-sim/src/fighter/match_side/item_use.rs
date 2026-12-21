@@ -18,8 +18,21 @@ use super::*;
 // Unverified: the two priorities are the class defaults (the template does not serialize them); an item with
 // CanUseItem and a character without a Neutral-capable entry are not met here.
 pub fn hold_montage(w: &World, f: FighterId, b: Btn, d: Dir) -> Option<Name> {
-    let it = w.fighter(f).items.held_item?;
+    let fighter = w.fighter(f);
+    let it = fighter.items.held_item?;
     if b != Btn::Item && b != Btn::Attack {
+        return None;
+    }
+    // Directional attacks still choose a bass finisher while the note is being prepared.
+    if b == Btn::Attack
+        && fighter.ch == crate::name!("marceline")
+        && w.actors.items.get(it).is_some_and(|item| item.class == crate::actors::ItemClass::MarcelineNote)
+        && fighter
+            .montages
+            .montage
+            .as_ref()
+            .is_some_and(|m| m.montage.name == crate::name!("Shaggy_RageBuilder_Montage"))
+    {
         return None;
     }
     // BranchManagerGetAttack @192: LocalIsInAir = BPI_GetIsInAir.

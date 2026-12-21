@@ -539,8 +539,11 @@ pub fn skin_of(d: &FighterData, draws: &FighterDraws, pick: Option<&str>) -> Res
             None => (false, false, None),
         };
         let sim = has && sim_tags.contains(&tag);
+        let skin_primary = !has && subs.iter().any(|part| {
+            part.key.eq_ignore_ascii_case(&p.key) && part.tags.iter().any(|tag| tag == "PrimaryMesh")
+        });
         part_tags.push(sim.then(|| tag.clone()));
-        part_init.push(has && (sim || primary));
+        part_init.push(sim || primary || skin_primary);
         part_armor.push(armor);
     }
     let def_intro =
@@ -580,10 +583,54 @@ impl std::fmt::Debug for FighterDraws {
     }
 }
 
+/// The prefix of fighter `key`'s base prop rows; None where no prop is keyed by skin.
+fn prop_base(key: &str) -> Option<&'static str> {
+    match key {
+        "velma" => Some("Velma"),
+        "bugs" => Some("BugsBunny"),
+        "rick" => Some("C020_S00"),
+        "taz" => Some("C015_Default"),
+        _ => None,
+    }
+}
+
 impl FighterDraws {
     /// The fighter kind's entry of the character `key` (`/<dir>/<key>.<key>`).
     pub fn load(store: &mvs_store::Store, key: &str) -> Result<FighterDraws> {
-        FighterDraws::read(&*store.kind("fighter")?, store.kind("material")?, key)
+        let mut draws = FighterDraws::read(&*store.kind("fighter")?, store.kind("material")?, key)?;
+        for variant in store.skin_mods().filter_map(|skin| skin.fighters.get(key)).flatten() {
+            if draws.looks.contains_key(&variant.name) {
+                continue;
+            }
+            let Ok(meshes) = serde_json::from_value::<LookMeshes>(variant.meshes.clone()) else { continue };
+            if !draws.skin_slots.is_object() {
+                draws.skin_slots = serde_json::json!({});
+            }
+            draws.skin_slots[&variant.name] = variant.slots.clone();
+            draws.looks.insert(variant.name.clone(), meshes);
+            // (some fighters' props are static meshes keyed "<skin>.<prop>" in their actors: an added skin has none
+            // of its own, so it takes the base skin's, or Velma's megaphone, Bugs' brush and the rest never draw)
+            if let Some(base) = prop_base(key) {
+                draws.add_prop_rows(base, &variant.name);
+            }
+        }
+        Ok(draws)
+    }
+
+    /// `skin`'s props, copied from the base skin's rows (the actors keyed "<base>.<prop>"), where it has none.
+    fn add_prop_rows(&mut self, base: &str, skin: &str) {
+        let Some(actors) = self.actors.as_object_mut() else { return };
+        let base: Vec<(String, serde_json::Value)> = actors
+            .iter()
+            .filter_map(|(k, v)| Some((k.strip_prefix(base)?.strip_prefix('.')?.to_owned(), v.clone())))
+            .collect();
+        for (prop, mut row) in base {
+            let key = format!("{skin}.{prop}");
+            if !actors.contains_key(&key) {
+                row["skin"] = serde_json::Value::String(skin.to_owned());
+                actors.insert(key, row);
+            }
+        }
     }
 
     /// [`FighterDraws::load`] once per store: the store's one copy, shared by every match and preview of the fighter.

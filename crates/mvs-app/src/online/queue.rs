@@ -251,6 +251,8 @@ impl QueueSession {
                 self.on_found(found, me, out);
             }
             ServerMessage::MatchStart(s) => {
+                let mut s = s.clone();
+                mvs_protocol::mods::receive(&mut s.setup);
                 let Some(f) = self.found.clone().filter(|f| s.match_id.as_deref() == Some(f.match_id.as_str())) else {
                     return;
                 };

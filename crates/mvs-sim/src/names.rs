@@ -45,6 +45,13 @@ impl Default for Names {
 
 include!(concat!(env!("OUT_DIR"), "/code_names.rs"));
 
+/// Where this build's own literals are numbered from (see `build.rs`): past any name table.
+const EXTRA_BASE: u32 = 1 << 30;
+
+fn extra_index(s: &str) -> Option<u32> {
+    EXTRA.iter().position(|e| *e == s).map(|i| EXTRA_BASE + u32::try_from(i).expect("few extra names"))
+}
+
 /// The `Name` of one of the code's literals, at compile time: the build script lists every literal the `name!`
 /// macro is given in `CODE`, which every `Names` interns first, so the id is the literal's place there. A string
 /// `CODE` lacks fails the build (the const evaluation panics).
@@ -61,6 +68,21 @@ pub const fn code_id(s: &str) -> Name {
             if j == s.len() {
                 #[allow(clippy::cast_possible_truncation)]
                 return Name(i as u32 + 1);
+            }
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < EXTRA.len() {
+        let c = EXTRA[i].as_bytes();
+        if c.len() == s.len() {
+            let mut j = 0;
+            while j < s.len() && c[j] == s[j] {
+                j += 1;
+            }
+            if j == s.len() {
+                #[allow(clippy::cast_possible_truncation)]
+                return Name(EXTRA_BASE + i as u32);
             }
         }
         i += 1;
@@ -82,6 +104,9 @@ macro_rules! name {
 /// The string of a `name!` literal's [`Name`] (the same in every match), `None` for a name the data brought in:
 /// what holds a literal's name with no [`Names`] at hand reads it here.
 pub fn code_str(n: Name) -> Option<&'static str> {
+    if n.0 >= EXTRA_BASE {
+        return EXTRA.get((n.0 - EXTRA_BASE) as usize).copied();
+    }
     CODE.get((n.0 as usize).checked_sub(1)?).copied()
 }
 
@@ -91,6 +116,11 @@ fn name_at(i: usize) -> Name {
 
 impl Names {
     pub fn intern(&mut self, s: &str) -> Name {
+        if let Some(n) = extra_index(s) {
+            // Still takes its place in the table: the data names after it keep the official numbers.
+            self.set.insert(Box::from(s));
+            return Name(n);
+        }
         if let Some(i) = self.set.get_index_of(s) {
             return name_at(i);
         }
@@ -100,10 +130,16 @@ impl Names {
 
     /// The name of `s` if it was interned at bind.
     pub fn get(&self, s: &str) -> Option<Name> {
+        if let Some(n) = extra_index(s) {
+            return Some(Name(n));
+        }
         self.set.get_index_of(s).map(name_at)
     }
 
     pub fn str(&self, n: Name) -> &str {
+        if n.0 >= EXTRA_BASE {
+            return EXTRA.get((n.0 - EXTRA_BASE) as usize).copied().unwrap_or("");
+        }
         self.set.get_index(n.0 as usize).map_or("", |s| s)
     }
 }

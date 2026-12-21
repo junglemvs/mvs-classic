@@ -13,7 +13,7 @@ use mvs_protocol::queue_rules::{
     PM_BOT_LOCK_MS, PM_BOT_RELOCK_MS, VOTE_BOT_GAP_MS, VOTE_BOT_MS, clean_perks, queue_teams, set_games, set_wins,
 };
 use mvs_protocol::record::{FactPlayer, RecordFacts, ReportRules, agree, build_record, match_trackers, read_report};
-use mvs_protocol::roster::{CHARACTERS, DEFAULT_CHARACTER};
+use mvs_protocol::roster::{DEFAULT_CHARACTER, playable};
 use mvs_protocol::setup::{MatchPlayerWire, MatchSetupWire};
 use serde_json::{Map, Value};
 
@@ -33,7 +33,7 @@ fn pick_of(m: &Map<String, Value>) -> Option<PmPick> {
     let skin = asset_name(m.get("skin"))?;
     let character = match asked.as_deref() {
         Some("") => DEFAULT_CHARACTER.to_string(),
-        Some(a) => CHARACTERS.iter().find(|&&x| x == a)?.to_string(),
+        Some(a) => playable(a)?,
         None => return None,
     };
     Some(PmPick { character, skin })

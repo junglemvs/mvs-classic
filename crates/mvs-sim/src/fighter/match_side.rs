@@ -181,6 +181,9 @@ pub struct Vo {
     pub vo_enemy_delay: Real,
     /// SetHelpVOTags' RetriggerableDelay(1.0) @2347 -> @186: its TimeRemaining (float seconds), 0 or less none.
     pub vo_friend_delay: Real,
+    /// A mod's spaced lines (alias "marcy_*"): the clock time before which none is said.
+    #[state(skip)] // not hashed or rolled back: a spoken line's spacing is no part of the match state
+    pub vo_gap_until: Real,
 }
 
 /// `projAim`.

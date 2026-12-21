@@ -438,8 +438,26 @@ fn state(req: &ImportRequest) -> Result<ImportState, Say> {
 /// The mods op: the layer of `req.mods` built over the store's beta, its report's problems logged.
 fn apply(req: &ImportRequest, out: &Out, cancel: &Arc<AtomicBool>) -> Result<(), Say> {
     let t0 = Instant::now();
+    let root = req.store.clone().unwrap_or_else(|| store_dir(&req.data_root));
+    // (a folder with no store has no layer to clear: it is refused below, as for any other run)
+    if req.mods.is_empty() && root.join("store.json").is_file() {
+        mvs_import::mods::clear_layer(&root).map_err(error)?;
+        out.log(LogLevel::Info, Say::ImportDone { secs: t0.elapsed().as_secs_f64() });
+        out.send(&ImportEvent::Done { kinds: Vec::new() });
+        return Ok(());
+    }
     let build = setup::build_list().map_err(error)?;
-    let paks = match &req.store {
+    let paks = if !req.paks.as_os_str().is_empty() {
+        let p = setup::paks_folder_of(&req.paks);
+        if p.as_os_str().is_empty() {
+            return Err(Say::NoGameFiles { dir: req.paks.clone() });
+        }
+        if let Some(why) = folder_changed(&p, &build) {
+            return Err(Say::Unusable { why });
+        }
+        p
+    } else {
+    match &req.store {
         // (a given store was imported without this data root's setup: the beta setup.json names when it holds,
         // else the first beta folder the detect op finds)
         Some(_) => match read_setup(&req.data_root).filter(|_| setup_holds(&req.data_root, &build).is_none()) {
@@ -456,13 +474,13 @@ fn apply(req: &ImportRequest, out: &Out, cancel: &Arc<AtomicBool>) -> Result<(),
             }
             read_setup(&req.data_root).ok_or(Say::NoBetaChosen)?.paks
         }
+    }
     };
     let exe = setup::exe_beside_paks(&paks);
     let key = setup::key_from_exe(&exe).map_err(|e| Say::KeyUnread { exe: exe.clone(), detail: e.to_string() })?;
     let files: Vec<PathBuf> = build.paks.iter().map(|p| paks.join(&p.name)).collect();
     let set = Arc::new(PakSet::open(&files, &key).map_err(error)?);
     let free = free_memory().min(super::job::own_memory_cap().unwrap_or(u64::MAX));
-    let root = req.store.clone().unwrap_or_else(|| store_dir(&req.data_root));
     let opts = ImportOptions {
         store: root.clone(),
         threads: (req.threads > 0).then_some(req.threads),

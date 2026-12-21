@@ -26,6 +26,7 @@ pub mod fighter;
 pub mod sound;
 pub mod stage;
 pub mod tables;
+pub mod tune;
 pub mod tutorial;
 pub mod value;
 
@@ -97,6 +98,21 @@ pub enum DataError {
     NoStage(String),
 }
 
+/// Optional metadata carried only by custom or backported characters (absent for the beta's 23 fighters).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CustomCharMeta {
+    /// Vanilla roster key whose `mvs-sim` character hooks this fighter delegates to (`None`: generic `NO_HOOKS`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_hooks: Option<String>,
+    /// Vanilla roster key whose `mvs-view` render rules this fighter delegates to (`None`: `CharRender::GENERIC`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_render: Option<String>,
+    /// Provenance tag (for example `"pak"` for a community mod or `"relaunch"` for a backported character).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
 /// One character key's data: `CharData` (its fighter data as `makeGameData` leaves it, the box index and
 /// frames, the definition), what `charDef` keeps beside the definition, its perk part and its skin audio (`None`
 /// for a data-only key).
@@ -111,6 +127,9 @@ pub struct CharData {
     pub def_extra: DefExtra,
     pub perks: Option<PerkTable>,
     pub skin_audio: Option<SkinAudio>,
+    /// Present only for custom or backported characters (`None` for the beta's own fighters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<CustomCharMeta>,
 }
 
 /// A stage's data, its manifest entry and the spawn areas the map's spawn area actors read.
@@ -200,7 +219,8 @@ impl GameData {
             if !pack.has(&p) {
                 return Err(DataError::NoChar(k));
             }
-            chars.insert(k, shared::<CharData>(store, &p)?);
+            let cd = char_data(store, &k)?;
+            chars.insert(k, cd);
         }
         let sp = path::stage(stage);
         if !pack.has(&sp) {
@@ -223,7 +243,7 @@ impl GameData {
             stage_manifest: st.manifest.clone(),
             spawn_areas: st.spawn_areas.clone(),
             perks: copy(store, path::PERKS)?,
-            ring_outs: copy(store, path::RING_OUTS)?,
+            ring_outs: with_mod_ring_outs(store, copy(store, path::RING_OUTS)?),
             announcer: copy(store, path::ANNOUNCER)?,
             arcade: copy(store, path::ARCADE)?,
             mutators: copy(store, path::MUTATORS)?,
@@ -271,13 +291,98 @@ pub fn shared<T: DeserializeOwned + Send + Sync + 'static>(
     store.cached(&format!("{KIND}:{path}"), || entry::<T>(&pack, path), |_| size)
 }
 
-/// A character key's data, the store's one copy ([`shared`]).
-pub fn char_data(store: &mvs_store::Store, key: &str) -> Result<Arc<CharData>, DataError> {
+/// The store's gamedata Index, cached once per store ([`shared`]).
+pub fn index(store: &mvs_store::Store) -> Result<Arc<Index>, DataError> {
+    shared(store, path::INDEX)
+}
+
+/// The optional Arya signature perk pack is enabled by its versioned drop-in file.
+pub fn arya_perks_enabled(store: &mvs_store::Store) -> bool {
+    !store.arya_perks_off() && store.dir().parent().is_some_and(|root| {
+        std::fs::read_to_string(root.join("mods").join("Arya-Extra-Perks.mvsperks"))
+            .is_ok_and(|text| text.trim() == "arya-extra-perks-v1")
+    })
+}
+
+/// The signature perk id, buff class, name, and description for the optional Arya pack.
+pub const ARYA_EXTRA_PERKS: &[(&str, &str, &str, &str)] = &[
+    ("Perk_Arya_QuickDraw", "Buff_Arya_QuickDraw_C", "Quick Draw",
+        "Cancel normal attacks and Up Special into a ready dagger throw with Side Special."),
+    ("Perk_Arya_FallingFacade", "Buff_Arya_FallingFacade_C", "Falling Facade",
+        "Press Down in the air to fast fall during Arya’s face stun."),
+];
+
+/// A character key's untuned store data, cached once per store ([`shared`]).
+pub fn raw_char_data(store: &mvs_store::Store, key: &str) -> Result<Arc<CharData>, DataError> {
     let p = path::char(key);
     if !store.kind(KIND)?.has(&p) {
         return Err(DataError::NoChar(key.to_owned()));
     }
-    shared(store, &p)
+    let base: Arc<CharData> = shared(store, &p)?;
+    let variants = store.skin_mods().filter_map(|skin| skin.fighters.get(key)).flatten();
+    let mut patched = None;
+    for variant in variants {
+        let Ok(look) = serde_json::from_value::<fighter::SkinLook>(variant.look.clone()) else { continue };
+        let char = patched.get_or_insert_with(|| CharData::clone(&base));
+        char.fighter.skins.get_or_insert_with(IndexMap::new).entry(variant.name.clone()).or_insert(look);
+    }
+    for pack in store.skin_mods().filter_map(|skin| skin.taunts.get(key)) {
+        let char = patched.get_or_insert_with(|| CharData::clone(&base));
+        for (name, montage) in &pack.montages {
+            let Ok(montage) = serde_json::from_value(montage.clone()) else { continue };
+            char.fighter.montages.entry(name.clone()).or_insert(montage);
+        }
+        for (name, entry) in &pack.table {
+            let Ok(entry) = serde_json::from_value::<fighter::TauntEntry>(entry.clone()) else { continue };
+            char.fighter.taunt_table.get_or_insert_with(IndexMap::new).entry(name.clone()).or_insert(entry);
+        }
+    }
+    if key == "arya" && arya_perks_enabled(store) {
+        let character = patched.get_or_insert_with(|| CharData::clone(&base));
+        if let Some(table) = character.perks.as_mut() {
+            for &(id, buff, _, _) in ARYA_EXTRA_PERKS {
+                table.perks.insert(id.to_owned(), tables::PerkEntry { buffs: vec![buff.to_owned()], spawn_on_allies: false });
+                table.buffs.entry(buff.to_owned()).or_default();
+            }
+        }
+    }
+    Ok(patched.map_or(base, Arc::new))
+}
+
+/// A character key's data, with any live `<key>.tune.json` overlay applied when it is a custom character
+/// (`custom.is_some()`). Vanilla Open Beta fighters always return their exact store entry untouched.
+pub fn char_data(store: &mvs_store::Store, key: &str) -> Result<Arc<CharData>, DataError> {
+    let base = raw_char_data(store, key)?;
+    if base.custom.is_none() {
+        return Ok(base);
+    }
+    let stamp = tune::stamp_for_chars(store, &[key]);
+    if stamp == 0 {
+        return Ok(base);
+    }
+    let p = path::char(key);
+    let cache_key = format!("{KIND}:{p}@tune:{stamp:016x}");
+    let pack = store.kind(KIND)?;
+    let size = pack.record(&p).map_or(0, |r| r.size as usize);
+    store.cached(
+        &cache_key,
+        || {
+            let mut tuned = CharData::clone(&base);
+            tune::apply_store_tunes(store, &mut tuned);
+            Ok(tuned)
+        },
+        |_| size,
+    )
+}
+
+/// (mods) The table with the added ring-outs.
+fn with_mod_ring_outs(store: &mvs_store::Store, mut table: RingOutTable) -> RingOutTable {
+    for (name, added) in store.skin_mods().flat_map(|skin| &skin.ringouts) {
+        if let Ok(asset) = serde_json::from_value(added.asset.clone()) {
+            table.assets.entry(name.clone()).or_insert(asset);
+        }
+    }
+    table
 }
 
 /// The announcer pack this machine hears (PreferencesManager LoadStoredAnnouncerPackAssetData: the pack at
@@ -288,6 +393,13 @@ pub fn stored_announcer_pack(store: &mvs_store::Store, path: &str) -> Result<Ann
     let found = store.version(KIND);
     if found.map(format_of) != Some(KIND_VERSION) {
         return Err(DataError::Version { found });
+    }
+    for added in store.skin_mods().flat_map(|skin| &skin.announcers) {
+        if added.pack["path"] == path
+            && let Ok(p) = serde_json::from_value::<AnnouncerPack>(added.pack.clone())
+        {
+            return Ok(p);
+        }
     }
     let pack = store.kind(KIND)?;
     if !path.is_empty() && pack.has(path::ANNOUNCER_PACKS) {

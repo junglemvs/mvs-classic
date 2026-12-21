@@ -592,6 +592,7 @@ pub fn first_config(
         selected_map: "map_training".into(),
         instant_cooldowns: false,
         same_attack_penalty: same_attack,
+        enemy_di: Default::default(),
         mutators: setup_mutators(setup),
         wheel: mvs_protocol::lobby_rules::WheelOptions::default(),
         parry: setup.parry,

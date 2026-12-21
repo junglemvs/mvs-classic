@@ -114,6 +114,11 @@ pub enum MoveFxKind {
     FastFall,
     WallOn,
     WallOff,
+    MarcelineWindRight,
+    MarcelineWindLeft,
+    MarcelineWindUp,
+    MarcelineWindDown,
+    MarcelineSlam,
     /// SFX_Wall_Disable: the wall trail, dust and slide loop off while the pawn stays on the wall.
     WallDisable,
 }

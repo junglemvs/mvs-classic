@@ -3,9 +3,11 @@
 //! The paks are the developer's (`--paks <dir>`, else `MVS_PAKS`, else `content/local.json`'s "paks"); the key is read
 //! from the exe beside them, never given or printed. Every command prints its wall time.
 
+mod chars;
 mod compare;
 mod menuscene_compare;
 mod mods;
+mod relaunch;
 mod soundbank_compare;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -60,6 +62,9 @@ CONTENT_STORE, else \"store\" of content/local.json, else content/.store (the de
                                      the store's mod layer from the mods (--data: its mods.json's list and order
                                      over the paks of --mods, else every pak of --mods in name order; none: the
                                      layer deleted); prints the report
+  chars inspect|apply|clear ...      inspect custom character .paks or build/clear the opt-in <store>/chars/ layer
+  import-relaunch-char <dir> [options]   convert a local Relaunch character into a Classic store layer
+  inspect-relaunch <dir> [options]   inspect a local UE5 2024-2025 relaunch install (.utoc/.ucas, Zen headers)
   layer-check --store <dir> --whole <dir>
                                      the layer of --store against --whole, the same kinds imported whole over the
                                      same mods (import --mods): each entry of the layer is the whole import's,
@@ -97,6 +102,9 @@ fn main() {
         Some("entry") => cmd_entry(paks, &mut args[1..].to_vec()),
         Some("compare") => cmd_compare(&mut args[1..].to_vec()),
         Some("mods") => mods::cmd_mods(paks, &mut args[1..].to_vec()),
+        Some("chars") => chars::cmd_chars(paks, &mut args[1..].to_vec()),
+        Some("import-relaunch-char") => mvs_import::relaunch::run_import_relaunch_char(args[1..].to_vec()),
+        Some("inspect-relaunch") => relaunch::cmd_inspect_relaunch(&mut args[1..].to_vec()),
         Some("layer-check") => mods::cmd_layer_check(&mut args[1..].to_vec()),
         Some("same-entries") => mods::cmd_same_entries(&mut args[1..].to_vec()),
         _ => Err(USAGE.to_string()),

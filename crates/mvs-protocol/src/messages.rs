@@ -578,7 +578,13 @@ pub enum ServerMessage {
 impl ClientMessage {
     /// The message as its JSON text.
     pub fn text(&self) -> String {
-        serde_json::to_string(self).expect("a client message is always JSON")
+        let s = serde_json::to_string(self).expect("a client message is always JSON");
+        let join = matches!(self, Self::LobbyEnter { .. } | Self::LobbyJoin { .. } | Self::QueueJoin { .. });
+        match crate::mods::COSMETIC_ID.get() {
+            // (mods) a join carries this game's cosmetic pack id; a host without the rule ignores it
+            Some(id) if join && !id.is_empty() => format!("{},\"cos\":\"{id}\"}}", &s[..s.len() - 1]),
+            _ => s,
+        }
     }
 }
 

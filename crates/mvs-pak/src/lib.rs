@@ -8,7 +8,7 @@
 //!   seed, the path hash index and the full directory index (each elsewhere in the file and encrypted alike), the
 //!   encoded entries and the entries too large to encode.
 //! - An entry's data starts with a copy of its FPakEntry record; compression blocks are offsets relative to the
-//!   entry's offset, each block zlib, aligned to 16 bytes when the entry is encrypted.
+//!   entry's offset, each block compressed independently, aligned to 16 bytes when the entry is encrypted.
 //! - A pak before v10 (a mod's) has a footer of another size (see `index.rs` `FOOTERS`) and one index: mount point,
 //!   count, then per entry its path and full record; its compression blocks are absolute in the file before v5.
 //!
@@ -412,9 +412,12 @@ impl PakSet {
         let rec =
             index::entry_at(&pak.encoded, &pak.records, &pak.record_at, self.locs[i]).map_err(|w| self.bad(i, w))?;
         check_record(&rec, pak.size).map_err(|w| self.bad(i, w))?;
+        let mut oodle = None;
         if rec.method != 0 {
             let m = pak.methods.get(rec.method as usize - 1);
-            if !m.is_some_and(|m| m.eq_ignore_ascii_case("zlib")) {
+            if m.is_some_and(|m| m.eq_ignore_ascii_case("oodle")) {
+                oodle = Some(oozextract::Extractor::new());
+            } else if !m.is_some_and(|m| m.eq_ignore_ascii_case("zlib")) {
                 let m = m.cloned().unwrap_or_else(|| rec.method.to_string());
                 return Err(PakError::Format(
                     self.files[e.pak].clone(),
@@ -532,14 +535,25 @@ impl PakSet {
                     scratch.resize(want as usize, 0);
                     &mut scratch[..]
                 };
-                z.reset(true);
-                let status = z.decompress(block, dst, FlushDecompress::Finish);
-                if !matches!(status, Ok(Status::StreamEnd)) || z.total_out() != want {
-                    let why = match status {
-                        Err(e) => format!("block {k}: zlib: {e}"),
-                        Ok(_) => format!("block {k} inflated to {} or more, expected {want}", z.total_out()),
-                    };
-                    return Err(self.bad(i, why));
+                if let Some(extractor) = &mut oodle {
+                    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        extractor.read_from_slice(block, dst)
+                    }))
+                    .map_err(|_| self.bad(i, format!("block {k}: Oodle decoder panicked")))?
+                    .map_err(|e| self.bad(i, format!("block {k}: Oodle: {e}")))?;
+                    if decoded as u64 != want {
+                        return Err(self.bad(i, format!("block {k} inflated to {decoded}, expected {want}")));
+                    }
+                } else {
+                    z.reset(true);
+                    let status = z.decompress(block, dst, FlushDecompress::Finish);
+                    if !matches!(status, Ok(Status::StreamEnd)) || z.total_out() != want {
+                        let why = match status {
+                            Err(e) => format!("block {k}: zlib: {e}"),
+                            Ok(_) => format!("block {k} inflated to {} or more, expected {want}", z.total_out()),
+                        };
+                        return Err(self.bad(i, why));
+                    }
                 }
                 if !direct {
                     keep(&mut out, from, to, &scratch, at);

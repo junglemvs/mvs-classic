@@ -38,6 +38,7 @@ use crate::math::ue;
 use crate::math::{max, min, round, sign, to_int32};
 use crate::registry::signals::{BuffSignal, BuffSignalArg, CondSignal};
 use crate::world::World;
+use crate::world::flow::LabDi;
 use mvs_collision::capsule::capsule_gap;
 use mvs_data::value::{Props, Value};
 
@@ -109,6 +110,35 @@ pub fn hitstun_handler_tick(w: &mut World, f: FighterId) {
 /// What `applyKnockback` takes: the fighter's launch.
 pub type ApplyKnockbackL = Launch;
 
+/// The DI stick at launch. The Lab override leaves the controller's movement input alone.
+fn di_stick(w: &World, f: FighterId, launch_x: Real) -> (Real, Real) {
+    let victim = w.fighter(f);
+    let di = w.flow.lab_enemy_di;
+    let bot_input = (victim.controls.inp.x, victim.controls.inp.y);
+    if di == LabDi::BotInput
+        || !victim.controls.bot_controlled
+        || w.players.first().is_none_or(|&me| w.fighter(me).team.team == victim.team.team)
+    {
+        return bot_input;
+    }
+
+    match di {
+        LabDi::BotInput => bot_input,
+        LabDi::Neutral => (0.0, 0.0),
+        LabDi::Up => (0.0, 1.0),
+        LabDi::Down => (0.0, -1.0),
+        LabDi::Toward | LabDi::Away => {
+            let away = victim.attackers.most_recent_attacker.map_or(launch_x, |a| {
+                let attacker = w.fighter(a);
+                let dx = victim.body.x - attacker.body.x;
+                if dx == 0.0 { attacker.body.facing_dir } else { dx }
+            });
+            let away = if away == 0.0 { victim.body.facing_dir } else { sign(away) };
+            (if di == LabDi::Away { away } else { -away }, 0.0)
+        }
+    }
+}
+
 /// Comp_Pawn_DamageManager ApplyKnockback, run by DMHitPauseEnd (ubergraph 11934 -> 11919) and by nothing else.
 /// @299-370: with VSize(KnockbackLaunchVelocity) not > 0 it returns at once (no LaunchCharacter, no
 /// BPI_SetBaseFighterVelocity, no SetMovementMode(6, 2), the flags not cleared). Returns false for that case.
@@ -125,8 +155,11 @@ pub fn apply_knockback(w: &mut World, f: FighterId, l: &mut ApplyKnockbackL, pen
     let (mut no_di_x, mut no_di_y) = (l.vx, l.vy);
     let dm = di_mult(w, f);
     let stick = w.zoom.ko_zoom.as_mut().filter(|z| z.victim == f).and_then(|z| z.di.take());
+    let (sx, sy) = match stick {
+        Some(s) => s,
+        None => di_stick(w, f, l.vx),
+    };
     let x = w.fighter(f);
-    let (sx, sy) = stick.unwrap_or((x.controls.inp.x, x.controls.inp.y));
     (l.vx, l.vy) = calculate_di(l.vx, l.vy, sx, sy, x.body.on_floor, l.wall, l.kbi, x.attackers.di_combo, dm);
     // @1057-1193 and @2335-3298: LocalFighterVel is 0 with ZeroOutVelocityForKnockback, else GetVelocity(); with
     // HitStunnedBeforeHit and (HitByMultipleAttackers or ForceAdditiveKnockback) each axis of the launch after DI
@@ -352,6 +385,7 @@ pub fn hitstun_ended(w: &mut World, f: FighterId) {
     let x = w.fighter_mut(f);
     x.fast_fall.ff_triggered = false; // BPI_SetFastFallTriggered(false)
     x.hit.hitstun_end_time = x.clock.time;
+    x.decay.combo_projectile_hits.clear();
     let id = x.id;
     x.events.push(Event::SmokeTrail { fighter: id, on: false }); // HitStunEnded -> StopSmokeTrailMulticast
     buff_signal(w, f, BuffSignal::HitStunEnded, BuffSignalArg::default());
@@ -711,7 +745,7 @@ pub fn try_bounce(w: &mut World, f: FighterId, nx: Real, ny: Real, landing: bool
         knock_back_scaling: None,
         hit_stun_mult: None,
     };
-    register_hit_from(w, f, att, &dh, true, att);
+    register_hit_from(w, f, att, &dh, true, att, true);
     // The taken conditions' Attacker: the bounce's dealer, no hit box; no Instigator handed on.
     // Unverified: the bounce's damage alone goes through the taken pass (a 1.0 probe); its HitPause, direction and
     // effect are not taken from it (the bounce's DamageAndLaunch not read for them).

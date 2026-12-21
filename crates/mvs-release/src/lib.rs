@@ -92,7 +92,22 @@ pub fn app_root(dir: &std::path::Path) -> std::path::PathBuf {
 /// The online defaults for a program in release folder `root`: the game folder's in a release, else beside it.
 pub fn online_json(root: &std::path::Path) -> std::path::PathBuf {
     let r = root.join(GAME_DIR).join(ONLINE_JSON);
-    if r.is_file() { r } else { root.join(ONLINE_JSON) }
+    if r.is_file() {
+        return r;
+    }
+    match addon_game_dir(root).map(|g| g.join(ONLINE_JSON)) {
+        Some(g) if g.is_file() => g,
+        _ => root.join(ONLINE_JSON),
+    }
+}
+
+/// The official release's game folder, for the mod add-on's program in `mod-runtime` beside it: the add-on ships no
+/// online files of its own.
+pub fn addon_game_dir(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    if dir.file_name()? != "mod-runtime" {
+        return None;
+    }
+    Some(dir.parent()?.join(GAME_DIR))
 }
 
 /// The launcher's program in folder `dir`: a release's name, else (a build in `target\`) Cargo's.

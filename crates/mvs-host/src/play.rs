@@ -52,6 +52,12 @@ impl Core {
         weather: mvs_protocol::weather::Weather,
     ) -> MatchId {
         let local = peers.len() == 1 && watchers.iter().all(Option::is_none);
+        let mut setup = setup;
+        // (mods) modded cosmetics play when every game of the match has the same packs
+        let cos = peers.first().map(|&k| self.c(k).cos.clone()).unwrap_or_default();
+        if !cos.is_empty() && peers.iter().chain(watchers.iter().flatten()).all(|&k| self.c(k).cos == cos) {
+            mvs_protocol::mods::allow(&mut setup);
+        }
         let count = setup.team_count();
         let teams = setup
             .players

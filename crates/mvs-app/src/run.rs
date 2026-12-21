@@ -379,6 +379,8 @@ pub struct MatchLoop {
     lab_next: Option<LabNext>,
     /// The Lab was left because its next match's load panicked (the menus say so).
     load_given_up: bool,
+    /// Live `.tune.json` watcher for custom characters in The Lab (`(custom_keys, last_stamp, last_check)`).
+    lab_tune: Option<(Vec<String>, u64, Instant)>,
     /// The level goes on into a Lab restart: its ambience stays.
     keep_level: bool,
     /// The pause menu's elements of the frame, drawn over the match's UI with the menus' fonts.
@@ -931,6 +933,7 @@ impl MatchLoop {
             fx.set_local(me, playing_online);
             fx.team_skins = sh.settings.ui.world_use_team_colored_skins;
         }
+        fx.set_notify_palette(&prefs)?;
         fx.snowy = layout.as_ref().is_some_and(|l| l.snowy);
         laps.lap("fx");
         // The level's Emitter actors on the particle player, before the first step.
@@ -1271,6 +1274,19 @@ impl MatchLoop {
             None if lab.is_none() => match_stats::Counters::new(&world),
             _ => None,
         };
+        let lab_tune = if lab.is_some() {
+            let custom_keys: Vec<String> =
+                world.data.chars.iter().filter(|(_, cd)| cd.custom.is_some()).map(|(k, _)| k.clone()).collect();
+            if custom_keys.is_empty() {
+                None
+            } else {
+                let refs: Vec<&str> = custom_keys.iter().map(String::as_str).collect();
+                let stamp = sh.store().map_or(0, |s| mvs_data::tune::stamp_for_chars(s, &refs));
+                Some((custom_keys, stamp, Instant::now()))
+            }
+        } else {
+            None
+        };
         Ok(MatchLoop {
             player_stats,
             stage_key: mvs_render::stage::stage_key(&stage),
@@ -1350,6 +1366,7 @@ impl MatchLoop {
             abduct_pending: false,
             lab_next: None,
             load_given_up: false,
+            lab_tune,
             keep_level: false,
             menu_list: ElementList::default(),
             chat: None,

@@ -805,7 +805,10 @@ impl Hud {
                 focus: pal(if lp { team_palette(setup, p.team) } else { player_palette(setup, i) }),
                 username: if lp { names.local_play_username(i).username } else { p.username.clone() },
                 // BaseFighter @154343: Broker.SetCharacterForPlayer(PlayerIndex, HydraCharacterData)
-                portrait: b.portraits.get(p.character.as_deref().unwrap_or("shaggy")).and_then(|m| brush_path(b, m)),
+                portrait: w.setup.players.get(i).and_then(|player| player.skin.as_ref())
+                    .and_then(|skin| b.skin_portraits.get(skin))
+                    .or_else(|| b.portraits.get(p.character.as_deref().unwrap_or("shaggy")))
+                    .and_then(|m| brush_path(b, m)),
                 index: i,
             })
             .collect();

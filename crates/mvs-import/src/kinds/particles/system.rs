@@ -123,10 +123,13 @@ fn table(t: &Props) -> Json {
 }
 
 /// A distribution object as `conv` loads it: its class and properties.
-struct Dist {
-    class: String,
-    props: Props,
+pub(crate) struct ParticleObject {
+    pub(crate) class: String,
+    pub(crate) props: Props,
 }
+
+type ObjectLookup<'a> = dyn Fn(&str) -> Result<ParticleObject, KindError> + 'a;
+type MeshSlots<'a> = dyn Fn(&str) -> Result<(Vec<f64>, Vec<Option<String>>), KindError> + 'a;
 
 fn locked_axes(name: &str) -> Option<u8> {
     Some(match name {
@@ -156,7 +159,7 @@ fn interp_mode(name: &str) -> Option<f64> {
 /// apart). DistributionVectorUniform (Unverified: the stock 4.26 GetValue, written as the one entry table a bake would
 /// give, op 3 extremes / op 2 random; MirrorFlags throw). DistributionFloatConstant (Unverified: the object's
 /// Constant). Any other object throws.
-fn unbaked(d: Option<&Dist>, system: &str, v: &Json) -> Result<Json, KindError> {
+fn unbaked(d: Option<&ParticleObject>, system: &str, v: &Json) -> Result<Json, KindError> {
     let fail = |why: &str| -> KindError {
         let shown = match d {
             Some(d) => Json::Obj(d.props.clone()),
@@ -274,9 +277,9 @@ fn unbaked(d: Option<&Dist>, system: &str, v: &Json) -> Result<Json, KindError> 
 
 /// `conv`: a property value as the entry holds it: references to the system's own package as their last name, the
 /// distributions as tables (`table`, `unbaked`, a particle parameter's set-up in `param`), `LODValidity` dropped.
-fn conv(cx: &Cx<'_>, pkg: &str, system: &str, v: &Json) -> Result<Json, KindError> {
+fn conv(object: &ObjectLookup<'_>, pkg: &str, system: &str, v: &Json) -> Result<Json, KindError> {
     match v {
-        Json::Arr(a) => Ok(Json::Arr(a.iter().map(|x| conv(cx, pkg, system, x)).collect::<Result<_, _>>()?)),
+        Json::Arr(a) => Ok(Json::Arr(a.iter().map(|x| conv(object, pkg, system, x)).collect::<Result<_, _>>()?)),
         Json::Str(s) => {
             Ok(Json::Str(if is_ref(s) && package_of(s) == pkg { last_name(s).to_owned() } else { s.clone() }))
         }
@@ -286,10 +289,7 @@ fn conv(cx: &Cx<'_>, pkg: &str, system: &str, v: &Json) -> Result<Json, KindErro
             {
                 let mut out = Json::object([("table", table(t))]);
                 let d = match o.get("Distribution") {
-                    Some(Json::Str(p)) => {
-                        let view = cx.object(p)?;
-                        Some(Dist { class: view.class().to_owned(), props: props_of(cx, &view) })
-                    }
+                    Some(Json::Str(p)) => Some(object(p)?),
                     _ => None,
                 };
                 let entries = match t.get("EntryCount") {
@@ -307,7 +307,7 @@ fn conv(cx: &Cx<'_>, pkg: &str, system: &str, v: &Json) -> Result<Json, KindErro
             let mut out = Json::obj();
             for (k, x) in o {
                 if k != "LODValidity" && k != "Distribution" {
-                    out.set(k.clone(), conv(cx, pkg, system, x)?);
+                    out.set(k.clone(), conv(object, pkg, system, x)?);
                 }
             }
             Ok(out)
@@ -462,13 +462,32 @@ impl Emitters {
 /// emitter per section, in section order, mesh `<mesh>#<section>` and the slot's material. Unverified: the build's two
 /// mesh batches' order). A MeshMaterial module is an error.
 pub fn bind_system(cx: &Cx<'_>, path: &str, opts: &BindSystemOpts<'_>) -> Result<SystemValue, KindError> {
+    bind_system_source(
+        &|path| {
+            let view = cx.object(path)?;
+            Ok(ParticleObject { class: view.class().to_owned(), props: props_of(cx, &view) })
+        },
+        &|path| Ok(cx.exists(path)),
+        &|path| mesh_slots(cx, path),
+        path,
+        opts,
+    )
+}
+
+pub(crate) fn bind_system_source(
+    object: &ObjectLookup<'_>,
+    has_mesh: &dyn Fn(&str) -> Result<bool, KindError>,
+    mesh_slots: &MeshSlots<'_>,
+    path: &str,
+    opts: &BindSystemOpts<'_>,
+) -> Result<SystemValue, KindError> {
     let name = system_name(path);
     let pkg = package_of(path);
-    let ps = cx.object(path)?;
-    if ps.class() != format!("{ENGINE}ParticleSystem") {
-        return Err(failed(format!("particles {path}: a {}, not a ParticleSystem", ps.class())));
+    let ps = object(path)?;
+    if ps.class != format!("{ENGINE}ParticleSystem") {
+        return Err(failed(format!("particles {path}: a {}, not a ParticleSystem", ps.class)));
     }
-    let p = props_of(cx, &ps);
+    let p = ps.props;
     let all = match p.get("Emitters") {
         Some(Json::Arr(a)) => a.as_slice(),
         _ => &[],
@@ -481,14 +500,14 @@ pub fn bind_system(cx: &Cx<'_>, path: &str, opts: &BindSystemOpts<'_>) -> Result
             Json::Str(_) => continue,
             other => return Err(failed(format!("particles {name}: emitter {at} is {other:?}"))),
         };
-        let em = cx.object(er)?;
-        let ep = props_of(cx, &em);
+        let em = object(er)?;
+        let ep = em.props;
         let Some(Json::Str(lod_ref)) =
             ep.get("LODLevels").and_then(Json::as_array).and_then(<[Json]>::first).filter(|r| truthy(Some(r)))
         else {
             continue;
         };
-        let lp = props_of(cx, &cx.object(lod_ref)?);
+        let lp = object(lod_ref)?.props;
         if matches!(lp.get("bEnabled"), Some(Json::Bool(false))) {
             continue;
         }
@@ -499,14 +518,14 @@ pub fn bind_system(cx: &Cx<'_>, path: &str, opts: &BindSystemOpts<'_>) -> Result
             .chain(lp.get("Modules").and_then(Json::as_array).unwrap_or_default().iter().map(Some));
         for r in refs {
             let Some(Json::Str(r)) = r else { continue };
-            let m = cx.object(r)?;
-            let mp = props_of(cx, &m);
+            let m = object(r)?;
+            let mp = m.props;
             if Some(&Json::Str(r.clone())) != required && matches!(mp.get("bEnabled"), Some(Json::Bool(false))) {
                 continue;
             }
             let mut module =
-                Json::object([("type", Json::Str(m.class().replacen(&format!("{ENGINE}ParticleModule"), "", 1)))]);
-            let Json::Obj(body) = conv(cx, pkg, name, &Json::Obj(mp))? else {
+                Json::object([("type", Json::Str(m.class.replacen(&format!("{ENGINE}ParticleModule"), "", 1)))]);
+            let Json::Obj(body) = conv(object, pkg, name, &Json::Obj(mp))? else {
                 unreachable!("an object converts to one")
             };
             for (k, v) in body {
@@ -521,7 +540,7 @@ pub fn bind_system(cx: &Cx<'_>, path: &str, opts: &BindSystemOpts<'_>) -> Result
         let ty_of = |m: &Json| string_or(m.get("type"), "").to_owned();
         let td = mods.iter().position(|m| ty_of(m).starts_with("TypeData"));
         let td_type = td.map(|i| ty_of(&mods[i]));
-        if em.class() != format!("{ENGINE}ParticleSpriteEmitter")
+        if em.class != format!("{ENGINE}ParticleSpriteEmitter")
             || td_type.as_deref().is_some_and(|t| !matches!(t, "TypeDataMesh" | "TypeDataRibbon" | "TypeDataBeam2"))
         {
             continue;
@@ -536,12 +555,12 @@ pub fn bind_system(cx: &Cx<'_>, path: &str, opts: &BindSystemOpts<'_>) -> Result
         if td_type.as_deref() == Some("TypeDataMesh") {
             let td = &mods[td.expect("a type data module")];
             let mesh = match td.get("Mesh") {
-                Some(Json::Str(m)) if cx.exists(m) => m.clone(),
+                Some(Json::Str(m)) if has_mesh(m)? => m.clone(),
                 _ => continue,
             };
             let override_material = truthy(td.get("bOverrideMaterial"));
             if !override_material {
-                let (sections, slot_mats) = mesh_slots(cx, &mesh)?;
+                let (sections, slot_mats) = mesh_slots(&mesh)?;
                 let slot_material = |slot: f64| -> Option<Json> {
                     // (an index past the slots, or an empty slot, is `undefined` / null: no material)
                     let i = usize::try_from(slot as i64).ok()?;

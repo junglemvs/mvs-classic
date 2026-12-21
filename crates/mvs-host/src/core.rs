@@ -125,6 +125,8 @@ pub(crate) struct Client {
     pub app: String,
     /// the game's compatibility id as its latest join sent it ('' none yet): compared as an opaque string, never read
     pub compat: String,
+    /// (mods) the game's cosmetic pack id from its joins.
+    pub cos: String,
     /// the equipped profile icon as the hello named it: a ProfileIconData asset name, '' none (a lobby row shows it)
     pub icon: String,
     /// said hello with a name that was free
@@ -605,6 +607,7 @@ impl Core {
             name,
             app: String::new(),
             compat: String::new(),
+            cos: String::new(),
             icon: String::new(),
             named: false,
             open: true,
@@ -1028,6 +1031,9 @@ impl Core {
 
     /// A message handler, by the message's `t`.
     fn handle(&mut self, k: ConnKey, t: &str, m: &Map<String, Value>, data: &str) {
+        if let Some(cos) = m.get("cos").and_then(Value::as_str) {
+            cos.clone_into(&mut self.cm(k).cos);
+        }
         match t {
             "hello" => {
                 self.on_hello(k, m);
