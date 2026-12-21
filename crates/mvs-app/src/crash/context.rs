@@ -134,6 +134,7 @@ pub fn screen_line(go: &Go) -> Option<String> {
         Go::Load(start) => format!("loading {}", match_line(start)),
         Go::Match(start) => format!("match {}", match_line(start)),
         Go::Results(_) => "results".to_owned(),
+        Go::ReloadStore => "reloading the store".to_owned(),
     })
 }
 

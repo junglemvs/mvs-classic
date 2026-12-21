@@ -45,8 +45,7 @@ mod tests {
 
     #[test]
     fn modded_names_need_the_hosts_mark() {
-        let mut s = MatchSetupWire::default();
-        s.players = vec![Default::default()];
+        let mut s = MatchSetupWire { players: vec![Default::default()], ..Default::default() };
         s.players[0].taunts = Some(vec!["Mod_Taunt_A".into(), "Taunt_B".into()]);
         let mut unmarked = s.clone();
         receive(&mut unmarked);
