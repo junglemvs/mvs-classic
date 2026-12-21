@@ -366,6 +366,17 @@ jobs:
         run: >-
           tools/windows-cross.sh build --release --locked -p mvs-relay-server --bin mvs-relay
           --message-format=json-render-diagnostics > "$RUNNER_TEMP/units/relay.json"
+      # (the fork's own) mvs-dist for Windows, to pack a release on the developer's PC, where the guard reads the
+      # paks' key from the game's exe: the key never goes to GitHub. Its own artifact, which release.yml does not take.
+      - name: Build mvs-dist for Windows
+        run: >-
+          tools/windows-cross.sh build --release --locked -p mvs-dist --bin mvs-dist
+          --message-format=json-render-diagnostics > "$RUNNER_TEMP/units/dist.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mvs-classic-${{ steps.names.outputs.short }}-dist-windows
+          path: target/xwin/x86_64-pc-windows-msvc/release/mvs-dist.exe
+          if-no-files-found: error
       # Each program is there and is a Windows program (it starts with "MZ"), and the game and the launcher hold the
       # feed's URL as text. mvs-dist refuses programs without it when it packs the tag's release, and a release
       # cannot rebuild them, so a program built without the feed is stopped here, at the push.
