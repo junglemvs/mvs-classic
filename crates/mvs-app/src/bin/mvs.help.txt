@@ -70,6 +70,13 @@ mvs --self-test [--data <dir>] [--store <dir>] [--check-out <file>]   (the relea
   `mvs_app::selftest`; --check-out writes the self check's reference, the release tool's packing run)
 mvs --net-test [--data <dir>] [--online-defaults <file>] [--relay-only] [--direct-loopback] [--out <file>]
   (the launcher's Test connection: its result as JSON, `mvs_app::launcher::net_test`; --out writes it to a file too)
+mvs --inspect-relaunch <dir> [--out <file>]   (mods: a summary of an extracted newer-build character folder)
+mvs --import-relaunch-char ...   (mods: a newer-build character imported into the store; `--help` for its options)
+mvs --export-char-tune <key> [--store <dir>] [--base] [--all-montages] [--out <file.tune.json>]
+  (mods: a custom character's live tune written out)
+mvs --pack-char-mod <key> [--store <dir>] [--tune <file.tune.json>] [--out <file.mvschar>]
+  (mods: a custom character packed into one .mvschar bundle)
+mvs --install-char-mod <file.mvschar> [--store <dir>] [--out <log>]   (mods: a .mvschar bundle installed)
 
 mvs --load-bench [--store <dir>] [--adapter <text>]   (the loads timed step by step: `mvs_app::load_bench`)
 mvs --match-sweep [--store <dir>] [--sweep-ticks <n>] [--sweep-only <key>[,..]]   (every fighter and skin loaded and
