@@ -1184,6 +1184,7 @@ pub(crate) fn ext_put(e: &BuffExt, x: &Wx) -> Value {
         BuffExt::GizmoMusic(e) => crate::gizmo::music::music_put(e, x),
         BuffExt::C023ACarBuff(e) => crate::gizmo::car::car_buff_put(e, x),
         BuffExt::ItemCarBuff(e) => crate::items::car::car_buff_put(e, x),
+        BuffExt::AllyRide(e) => crate::items::car::ride_put(e, x),
         BuffExt::InstantKill(e) => crate::mutators::instant_kill_put(e, x),
         BuffExt::Chaos(e) => crate::mutators::chaos_put(e, x),
         BuffExt::GrowWithDamage(e) => crate::mutators::grow_put(e, x),
@@ -1519,6 +1520,7 @@ fn ext_load(e: &mut BuffExt, v: &Value, l: &mut Lx) {
         (BuffExt::GizmoMusic(e), v) => crate::gizmo::music::music_load(e, v, l),
         (BuffExt::C023ACarBuff(e), v) => crate::gizmo::car::car_buff_load(e, v, l),
         (BuffExt::ItemCarBuff(e), v) => crate::items::car::car_buff_load(e, v, l),
+        (BuffExt::AllyRide(e), v) => crate::items::car::ride_load(e, v, l),
         (BuffExt::InstantKill(e), v) => crate::mutators::instant_kill_load(e, v, l),
         // (Freeze Touch's has no extension until its first hit)
         (e @ BuffExt::Chaos(_), Value::Null) => *e = BuffExt::None,
@@ -1662,6 +1664,7 @@ fn ext_for(class: BuffClass) -> BuffExt {
         "C023A_Music_Buff_C" | "C023A_Music_DeBuff_C" => BuffExt::GizmoMusic(Default::default()),
         "C023A_Car_Buff_C" => BuffExt::C023ACarBuff(Default::default()),
         "Car_Buff_C" => BuffExt::ItemCarBuff(Default::default()),
+        "Buff_C028AttachedBalloon_C" => BuffExt::AllyRide(Default::default()),
         "Mutator_InstantKill_C" => BuffExt::InstantKill(Default::default()),
         "Mutator_GreyHealth_C" | "Mutator_Boost_IceGauntlets_C" => BuffExt::Chaos(Default::default()),
         "Mutator_GrowWithDamage_C" => BuffExt::GrowWithDamage(Default::default()),

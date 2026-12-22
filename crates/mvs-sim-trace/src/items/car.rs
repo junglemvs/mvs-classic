@@ -1,6 +1,7 @@
 //! The FFA cars and their buff as the record writes them: the shell's keys are
 //! `crate::gizmo::car::car_shell_put`'s, then `carriedAt`, and the BatMobile's own after them.
 
+use mvs_sim::items::ally_ride::RideExt;
 use mvs_sim::items::car::{BatMobileCar, ItemCar, ItemCarBuffExt};
 use mvs_trace::{Obj, Value};
 
@@ -44,6 +45,19 @@ pub fn batmobile_load(s: &mut BatMobileCar, ob: &Obj, l: &mut Lx, known: &mut Ve
 }
 
 plain_struct!(ItemCarBuffExt { "base" = base, "car" = car, "canJump" = can_jump });
+
+// (the fork's own) Buff_C028AttachedBalloon_C's extension: a teammate's ride on Joker's balloon.
+plain_struct!(RideExt { "item" = item, "age" = age, "moveIn" = move_in, "above" = above, "gravity" = gravity });
+
+/// Buff_C028AttachedBalloon_C's extension as the record writes it.
+pub fn ride_put(e: &RideExt, x: &Wx) -> Value {
+    e.to_value(x)
+}
+
+/// [`ride_put`]'s inverse.
+pub fn ride_load(e: &mut RideExt, v: &Value, l: &mut Lx) {
+    e.load_value(v, l);
+}
 
 /// Car_Buff_C's extension as the oracle writes it.
 pub fn car_buff_put(e: &ItemCarBuffExt, x: &Wx) -> Value {

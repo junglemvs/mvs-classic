@@ -109,6 +109,27 @@ impl Plain for mvs_sim::actors::ProjectileId {
     }
 }
 
+/// (the fork's own) An item by reference (a teammate's balloon ride, `RideExt.item`).
+impl Plain for mvs_sim::actors::ItemId {
+    fn to_value(&self, x: &Wx) -> Value {
+        ActorRef::Item(*self).to_value(x)
+    }
+    fn load_value(&mut self, v: &Value, l: &mut Lx) {
+        if let Some(i) = Self::from_value(v, l) {
+            *self = i;
+        }
+    }
+    fn from_value(v: &Value, l: &mut Lx) -> Option<Self> {
+        match ActorRef::from_value(v, l)? {
+            ActorRef::Item(i) => Some(i),
+            _ => {
+                l.miss("an actor where an item is held");
+                None
+            }
+        }
+    }
+}
+
 /// `instOverride` / `listOwner`: undefined (left out), null, or a fighter.
 impl Unset for OwnerOverride {
     fn unset(&self) -> bool {
@@ -1084,7 +1105,7 @@ pub fn item_whole_load(o: &mvs_trace::Obj, l: &mut Lx) -> Option<mvs_sim::actors
 fn item_rest(i: &Item, x: &Wx) -> Value {
     let mut o: Vec<(String, Value)> = Vec::new();
     plain_keys!(put i, x, o;
-        "prevX" = prev_x, "prevY" = prev_y, "age" = age, "held" = held, "pooled" = pooled, "flying" = flying, "thrown" = thrown, "hitOn" = hit_on, "hitSet" = hit_set, "hit" = hit, "attackId" = attack_id, "scale" = scale, "spawner" = spawner, "dodge" ~ dodge, "charge" ~ charge, "elem" ~ elem, "lifetimePause" ~ lifetime_pause, "pitch" ^ pitch, "facing" = facing, "late" = late, "inputUi" = input_ui, "touching" = touching, "hasHitAFighter" ~ has_hit_a_fighter, "durability" = durability, "sphereOn" = sphere_on, "projFlag" ~ proj_flag, "pickR" ~ pick_r, "health" = health, "clanking" = clanking, "queueDestroy" = queue_destroy, "mobility" ~ mobility, "stationaryCount" ~ stationary_count, "reflect" ~ reflect, "noCollision" ~ no_collision, "doom" ~ doom, "buffHome" ~ buff_home, "overlapping" = overlapping, "overlappedBy" = overlapped_by, "bigGeo" = big_geo, "ammo" ~ ammo, "maxSpeed" = max_speed, "sizeScale" ~ size_scale, "lookupFighter" ~ lookup_fighter, "actAt" = act_at, "pawnAt" = pawn_at, "pawnOf" = pawn_of, "capR" = cap_r, "capH" = cap_h, "linDamp" = lin_damp, "lifeOff" = life_off, "unheldAt" = unheld_at, "gravScale" = grav_scale, "hitSphere" = hit_sphere, "hurtSphere" = hurt_sphere, "reach" = reach, "idleTicks" = idle_ticks, "blink" = blink, "blastAt" = blast_at, "blastBounds" = blast_bounds,
+        "prevX" = prev_x, "prevY" = prev_y, "age" = age, "held" = held, "pooled" = pooled, "flying" = flying, "thrown" = thrown, "hitOn" = hit_on, "hitSet" = hit_set, "hit" = hit, "attackId" = attack_id, "scale" = scale, "spawner" = spawner, "dodge" ~ dodge, "charge" ~ charge, "elem" ~ elem, "lifetimePause" ~ lifetime_pause, "pitch" ^ pitch, "facing" = facing, "late" = late, "inputUi" = input_ui, "touching" = touching, "hasHitAFighter" ~ has_hit_a_fighter, "durability" = durability, "sphereOn" = sphere_on, "projFlag" ~ proj_flag, "pickR" ~ pick_r, "health" = health, "clanking" = clanking, "queueDestroy" = queue_destroy, "mobility" ~ mobility, "stationaryCount" ~ stationary_count, "reflect" ~ reflect, "noCollision" ~ no_collision, "doom" ~ doom, "buffHome" ~ buff_home, "overlapping" = overlapping, "overlappedBy" = overlapped_by, "bigGeo" = big_geo, "ammo" ~ ammo, "maxSpeed" = max_speed, "sizeScale" ~ size_scale, "lookupFighter" ~ lookup_fighter, "actAt" = act_at, "pawnAt" = pawn_at, "pawnOf" = pawn_of, "capR" = cap_r, "capH" = cap_h, "linDamp" = lin_damp, "lifeOff" = life_off, "riddenBy" ~ ridden_by, "unheldAt" = unheld_at, "gravScale" = grav_scale, "hitSphere" = hit_sphere, "hurtSphere" = hurt_sphere, "reach" = reach, "idleTicks" = idle_ticks, "blink" = blink, "blastAt" = blast_at, "blastBounds" = blast_bounds,
     );
     let p = match &i.ext {
         ItemExt::Batarang(b) => {
@@ -1284,10 +1305,10 @@ pub fn item_load(i: &mut Item, r: &ActorRecord, l: &mut Lx) {
     l.at("rest", |l| {
         let Some(ob) = as_obj(&r.rest, l) else { return };
         plain_keys!(load i, ob, l;
-            "prevX" = prev_x, "prevY" = prev_y, "age" = age, "held" = held, "pooled" = pooled, "flying" = flying, "thrown" = thrown, "hitOn" = hit_on, "hitSet" = hit_set, "hit" = hit, "attackId" = attack_id, "scale" = scale, "spawner" = spawner, "dodge" ~ dodge, "charge" ~ charge, "elem" ~ elem, "lifetimePause" ~ lifetime_pause, "pitch" ^ pitch, "facing" = facing, "late" = late, "inputUi" = input_ui, "touching" = touching, "hasHitAFighter" ~ has_hit_a_fighter, "durability" = durability, "sphereOn" = sphere_on, "projFlag" ~ proj_flag, "pickR" ~ pick_r, "health" = health, "clanking" = clanking, "queueDestroy" = queue_destroy, "mobility" ~ mobility, "stationaryCount" ~ stationary_count, "reflect" ~ reflect, "noCollision" ~ no_collision, "doom" ~ doom, "buffHome" ~ buff_home, "overlapping" = overlapping, "overlappedBy" = overlapped_by, "bigGeo" = big_geo, "ammo" ~ ammo, "maxSpeed" = max_speed, "sizeScale" ~ size_scale, "lookupFighter" ~ lookup_fighter, "actAt" = act_at, "pawnAt" = pawn_at, "pawnOf" = pawn_of, "capR" = cap_r, "capH" = cap_h, "linDamp" = lin_damp, "lifeOff" = life_off, "unheldAt" = unheld_at, "gravScale" = grav_scale, "hitSphere" = hit_sphere, "hurtSphere" = hurt_sphere, "reach" = reach, "idleTicks" = idle_ticks, "blink" = blink, "blastAt" = blast_at, "blastBounds" = blast_bounds,
+            "prevX" = prev_x, "prevY" = prev_y, "age" = age, "held" = held, "pooled" = pooled, "flying" = flying, "thrown" = thrown, "hitOn" = hit_on, "hitSet" = hit_set, "hit" = hit, "attackId" = attack_id, "scale" = scale, "spawner" = spawner, "dodge" ~ dodge, "charge" ~ charge, "elem" ~ elem, "lifetimePause" ~ lifetime_pause, "pitch" ^ pitch, "facing" = facing, "late" = late, "inputUi" = input_ui, "touching" = touching, "hasHitAFighter" ~ has_hit_a_fighter, "durability" = durability, "sphereOn" = sphere_on, "projFlag" ~ proj_flag, "pickR" ~ pick_r, "health" = health, "clanking" = clanking, "queueDestroy" = queue_destroy, "mobility" ~ mobility, "stationaryCount" ~ stationary_count, "reflect" ~ reflect, "noCollision" ~ no_collision, "doom" ~ doom, "buffHome" ~ buff_home, "overlapping" = overlapping, "overlappedBy" = overlapped_by, "bigGeo" = big_geo, "ammo" ~ ammo, "maxSpeed" = max_speed, "sizeScale" ~ size_scale, "lookupFighter" ~ lookup_fighter, "actAt" = act_at, "pawnAt" = pawn_at, "pawnOf" = pawn_of, "capR" = cap_r, "capH" = cap_h, "linDamp" = lin_damp, "lifeOff" = life_off, "riddenBy" ~ ridden_by, "unheldAt" = unheld_at, "gravScale" = grav_scale, "hitSphere" = hit_sphere, "hurtSphere" = hurt_sphere, "reach" = reach, "idleTicks" = idle_ticks, "blink" = blink, "blastAt" = blast_at, "blastBounds" = blast_bounds,
         );
         let mut known: Vec<&str> = plain_keys!(names
-            "prevX" = prev_x, "prevY" = prev_y, "age" = age, "held" = held, "pooled" = pooled, "flying" = flying, "thrown" = thrown, "hitOn" = hit_on, "hitSet" = hit_set, "hit" = hit, "attackId" = attack_id, "scale" = scale, "spawner" = spawner, "dodge" ~ dodge, "charge" ~ charge, "elem" ~ elem, "lifetimePause" ~ lifetime_pause, "pitch" ^ pitch, "facing" = facing, "late" = late, "inputUi" = input_ui, "touching" = touching, "hasHitAFighter" ~ has_hit_a_fighter, "durability" = durability, "sphereOn" = sphere_on, "projFlag" ~ proj_flag, "pickR" ~ pick_r, "health" = health, "clanking" = clanking, "queueDestroy" = queue_destroy, "mobility" ~ mobility, "stationaryCount" ~ stationary_count, "reflect" ~ reflect, "noCollision" ~ no_collision, "doom" ~ doom, "buffHome" ~ buff_home, "overlapping" = overlapping, "overlappedBy" = overlapped_by, "bigGeo" = big_geo, "ammo" ~ ammo, "maxSpeed" = max_speed, "sizeScale" ~ size_scale, "lookupFighter" ~ lookup_fighter, "actAt" = act_at, "pawnAt" = pawn_at, "pawnOf" = pawn_of, "capR" = cap_r, "capH" = cap_h, "linDamp" = lin_damp, "lifeOff" = life_off, "unheldAt" = unheld_at, "gravScale" = grav_scale, "hitSphere" = hit_sphere, "hurtSphere" = hurt_sphere, "reach" = reach, "idleTicks" = idle_ticks, "blink" = blink, "blastAt" = blast_at, "blastBounds" = blast_bounds,
+            "prevX" = prev_x, "prevY" = prev_y, "age" = age, "held" = held, "pooled" = pooled, "flying" = flying, "thrown" = thrown, "hitOn" = hit_on, "hitSet" = hit_set, "hit" = hit, "attackId" = attack_id, "scale" = scale, "spawner" = spawner, "dodge" ~ dodge, "charge" ~ charge, "elem" ~ elem, "lifetimePause" ~ lifetime_pause, "pitch" ^ pitch, "facing" = facing, "late" = late, "inputUi" = input_ui, "touching" = touching, "hasHitAFighter" ~ has_hit_a_fighter, "durability" = durability, "sphereOn" = sphere_on, "projFlag" ~ proj_flag, "pickR" ~ pick_r, "health" = health, "clanking" = clanking, "queueDestroy" = queue_destroy, "mobility" ~ mobility, "stationaryCount" ~ stationary_count, "reflect" ~ reflect, "noCollision" ~ no_collision, "doom" ~ doom, "buffHome" ~ buff_home, "overlapping" = overlapping, "overlappedBy" = overlapped_by, "bigGeo" = big_geo, "ammo" ~ ammo, "maxSpeed" = max_speed, "sizeScale" ~ size_scale, "lookupFighter" ~ lookup_fighter, "actAt" = act_at, "pawnAt" = pawn_at, "pawnOf" = pawn_of, "capR" = cap_r, "capH" = cap_h, "linDamp" = lin_damp, "lifeOff" = life_off, "riddenBy" ~ ridden_by, "unheldAt" = unheld_at, "gravScale" = grav_scale, "hitSphere" = hit_sphere, "hurtSphere" = hurt_sphere, "reach" = reach, "idleTicks" = idle_ticks, "blink" = blink, "blastAt" = blast_at, "blastBounds" = blast_bounds,
         )
         .to_vec();
         known.push("p");
