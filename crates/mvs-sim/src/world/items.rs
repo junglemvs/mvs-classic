@@ -1038,29 +1038,18 @@ fn ally_pickup_buff(w: &mut World, f: FighterId, it: ItemId) {
 fn ally_ride(w: &mut World, f: FighterId, it: ItemId) -> bool {
     let data = Arc::clone(&w.data);
     let i = item(w, it);
-    // (test build) why a grab is not a ride, once per reason
-    let src = format!("{:?}", i.src);
-    let cls = w.names.str(i.cls).to_owned();
-    let Some(by) = i.spawner else {
-        warn_text(w, &format!("ally ride: {cls} has no spawner"));
-        return false;
-    };
+    let Some(by) = i.spawner else { return false };
     if by == f || w.fighter(by).team.team != w.fighter(f).team.team {
-        warn_text(w, &format!("ally ride: {cls} grabbed by its spawner or a foe"));
         return false;
     }
     let p = i.def(&data).p;
-    let Some(buff) = text(p, "AllyRideBuff").filter(|s| !s.is_empty() && *s != "None") else {
-        warn_text(w, &format!("ally ride: {cls} ({src}) has no AllyRideBuff ({} keys)", p.len()));
-        return false;
-    };
+    let Some(buff) = text(p, "AllyRideBuff").filter(|s| !s.is_empty() && *s != "None") else { return false };
     let dur = num(p, "AllyRideBuffDuration").unwrap_or(1.0);
     let Some(buff) = w.names.get(buff) else {
         warn_text(w, &format!("AllyRideBuff: no data for {buff}"));
         return false;
     };
     let Some(b) = crate::combat::buffs::spawn_buff(w, f, buff, dur, Some(0), Some(by), true, None) else {
-        warn_text(w, "ally ride: the ride buff did not spawn");
         return false;
     };
     item_mut(w, it).ride(f);
