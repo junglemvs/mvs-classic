@@ -1506,15 +1506,16 @@ pub fn destroy_projectile(w: &mut World, pr: ProjectileId, in_timer_tick: bool) 
             let s = actor_sound_from(w, a);
             let ev = w.lit(ev);
             let pooled = s.pooled;
-            w.events.push(Event::Sound {
-                fighter: s.fighter,
-                ev,
-                x: Some(x),
-                y: Some(y),
-                hit: None,
-                pooled,
-                key: None,
-            });
+            let e = Event::Sound { fighter: s.fighter, ev, x: Some(x), y: Some(y), hit: None, pooled, key: None };
+            // The fork's own: 'DeathSoundAfterOwnerSounds' (Joker's crowbar) queues the death sound behind its
+            // owner's notify sounds of the frame, which wait in the fighter's list till pawns::flush_events. Its
+            // owner's montage posts a spin loop the frame it throws; a point-blank crowbar dies in that frame, and
+            // its death stop went out ahead of the loop, which then never ended.
+            let owner = pm_ref(w, pr).owner.filter(|_| truthy(actor_p(w, a), "DeathSoundAfterOwnerSounds"));
+            match owner.and_then(|o| w.fighters.get_mut(o)) {
+                Some(fr) => fr.events.push(e),
+                None => w.events.push(e),
+            }
         }
         // DeathVFX Team: GetInstigator's colour index (SpawnedActorParent @17642-17922; the sound above: GetOwner
         // @18051); -1: none (an actor the world spawned).
