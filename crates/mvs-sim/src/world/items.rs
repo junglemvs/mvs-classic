@@ -927,6 +927,7 @@ pub fn pick_up_closest_item(w: &mut World, f: FighterId) {
 /// gets MulticastPickedUpByShaggy, which shows and equips the RockMesh again; the item leaves the hand a frame later
 /// (`destroy_pooled`). Any other fighter keeps it (HeldItem, the hold override pack).
 fn equip_on_spawn(w: &mut World, f: FighterId, it: ItemId) {
+    ally_pickup_buff(w, f, it);
     let h = hooks(w, it);
     let key = w.names.str(w.fighter(f).ch).to_owned();
     let picked = w.registry.pickups.get(&key).map(|p| p.picked_up);
@@ -997,6 +998,26 @@ fn equip_on_spawn(w: &mut World, f: FighterId, it: ItemId) {
     if let Some(p) = picked {
         p(w, f, it);
     }
+}
+
+/// (the fork's own) An item whose data names an `AllyPickupBuff` gives it, for `AllyPickupBuffDuration` seconds
+/// (default 1), to a teammate of its spawner who grabs it: Joker's balloon speeds up the ally who takes it. The
+/// spawner's own grab, an opponent's and a stage item's give nothing. No base game item has the field.
+fn ally_pickup_buff(w: &mut World, f: FighterId, it: ItemId) {
+    let data = Arc::clone(&w.data);
+    let i = item(w, it);
+    let Some(by) = i.spawner else { return };
+    if by == f || w.fighter(by).team.team != w.fighter(f).team.team {
+        return;
+    }
+    let p = i.def(&data).p;
+    let Some(buff) = text(p, "AllyPickupBuff").filter(|s| !s.is_empty() && *s != "None") else { return };
+    let dur = num(p, "AllyPickupBuffDuration").unwrap_or(1.0);
+    let Some(buff) = w.names.get(buff) else {
+        warn_text(w, &format!("AllyPickupBuff: no data for {buff}"));
+        return;
+    };
+    crate::combat::buffs::spawn_buff(w, f, buff, dur, Some(0), Some(by), true, None);
 }
 
 /// `spawnItemAtDeath`: an ItemActorParent child as pr's ActorClassSpawnedAtDeath: at pr's
