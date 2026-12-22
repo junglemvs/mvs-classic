@@ -122,15 +122,16 @@ fn begin(w: &mut World, f: FighterId, b: BuffRef, _from: Option<FighterId>, _dur
     let m = &mut w.fighter_mut(f).moves;
     m.net_gravity = Some(GRAVITY_SCALE * v.gravity);
     m.gravity_mod_count += 1;
-    // (the port's own: a rider whose anim set has no carried clip, Taz, keeps its air machine playing, where the
-    // carried pose would hold the layer's last pose)
-    if has_carried_clip(w, f, v.above) {
-        set_being_carried(w, f, true, v.above);
+    // (the port's own: a rider whose anim set lacks the carried clip asked for takes its other one, Taz's CarriedAbove;
+    // with neither it keeps its air machine playing, where the carried pose would hold the layer's last pose)
+    let above = [v.above, !v.above].into_iter().find(|&a| has_carried_clip(w, f, a));
+    if let Some(a) = above {
+        set_being_carried(w, f, true, a);
     }
     data_sfx(w, f, v.sfx_begin.as_deref());
     if let Some(e) = ext_mut(w, b) {
         e.move_in = crate::math::max(latent_frames(v.delay), 1.0);
-        e.above = v.above;
+        e.above = above.unwrap_or(v.above);
         e.gravity = true;
     }
 }
