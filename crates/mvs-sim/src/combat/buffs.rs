@@ -251,6 +251,8 @@ pub enum BuffExt {
     Chaos(crate::combat::mutator_buffs::ChaosExt),
     /// `Mutator_GrowWithDamage_C`: `{ dealt }` (`combat::grow_with_damage`).
     GrowWithDamage(crate::combat::grow_with_damage::GrowExt),
+    /// (the fork's own) `Buff_C028AttachedBalloon_C`: a teammate's balloon ride (`items::ally_ride`).
+    AllyRide(crate::items::ally_ride::RideExt),
 }
 
 impl BuffExt {

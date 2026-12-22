@@ -2,6 +2,7 @@
 //! (ItemDispenser_Bugs, `chars::bugs::dispenser`) and the FFA cars (Item_CarWheel_C and the cars it spawns). The
 //! stage's items are `actors::item`'s.
 
+pub mod ally_ride;
 pub mod armor_token;
 pub mod banana_guard;
 pub mod bounce_pad;
@@ -37,5 +38,6 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
     armor_token::register(r)?;
     mystery::register(r)?;
     safe::register(r)?;
+    ally_ride::register(r)?;
     Ok(())
 }

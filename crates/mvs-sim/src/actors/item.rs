@@ -345,6 +345,9 @@ pub struct Item {
     pub lin_damp: Real,
     /// PickUp cleared LifeTimer; nothing starts it again.
     pub life_off: bool,
+    /// (the fork's own) The teammate riding it (Joker's let-go balloon, `items::ally_ride`): pinned over that
+    /// fighter, with no move, timers or class step of its own, until the ride's end destroys it.
+    pub ridden_by: Option<FighterId>,
     /// The age at which the release's Delay(0.1) clears IsHeld.
     pub unheld_at: i32,
     /// ProjectileMovement.ProjectileGravityScale (a class's graph may write it).
@@ -443,6 +446,7 @@ impl Item {
             cap_h: 44.0,
             lin_damp: 0.01,
             life_off: false,
+            ridden_by: None,
             unheld_at: -1,
             grav_scale: 1.0,
             hit_sphere: 32.0,
@@ -706,6 +710,21 @@ impl Item {
     /// (activateBoxes) until the next HitBoxesOff.
     pub fn box_on(&self) -> bool {
         self.no_collision != Some(true) && (self.hit_on || self.reflect.as_ref().is_some_and(|r| r.boxes))
+    }
+
+    /// (the fork's own) `ride`: a teammate takes it as a ride (`items::ally_ride`): IsHeld (no one else grabs it),
+    /// LifeTimer and the death blink off, at rest, the hit box off, pinned to `f`.
+    pub fn ride(&mut self, f: FighterId) {
+        self.held = true;
+        self.ridden_by = Some(f);
+        self.blink = -1.0;
+        self.life_off = true;
+        self.unheld_at = -1;
+        self.flying = false;
+        self.thrown = false;
+        self.hit_box_off();
+        self.vx = 0.0;
+        self.vy = 0.0;
     }
 
     /// `hitBoxOff`: BPI_SetHitBoxOn(false) / HitBoxOn? = false with UpdateHitbox: the variable and every box off,

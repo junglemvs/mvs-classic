@@ -351,6 +351,13 @@ pub fn items_pass(w: &mut World) {
         if !item(w, id).dead && item_doom_tick(w, id) {
             continue;
         }
+        // (the fork's own) A teammate's balloon ride: pinned over the rider, nothing of its own runs.
+        if let Some(r) = item(w, id).ridden_by
+            && !item(w, id).dead
+        {
+            place_ridden(w, id, r);
+            continue;
+        }
         // A registered class's own latent actions, in a hand or not; true is its K2_DestroyActor.
         if let Some(step) = h.and_then(|h| h.step)
             && !item(w, id).dead
@@ -928,6 +935,9 @@ pub fn pick_up_closest_item(w: &mut World, f: FighterId) {
 /// (`destroy_pooled`). Any other fighter keeps it (HeldItem, the hold override pack).
 fn equip_on_spawn(w: &mut World, f: FighterId, it: ItemId) {
     ally_pickup_buff(w, f, it);
+    if ally_ride(w, f, it) {
+        return;
+    }
     let h = hooks(w, it);
     let key = w.names.str(w.fighter(f).ch).to_owned();
     let picked = w.registry.pickups.get(&key).map(|p| p.picked_up);
@@ -1018,6 +1028,66 @@ fn ally_pickup_buff(w: &mut World, f: FighterId, it: ItemId) {
         return;
     };
     crate::combat::buffs::spawn_buff(w, f, buff, dur, Some(0), Some(by), true, None);
+}
+
+/// (the fork's own) An item whose data names an `AllyRideBuff` is a ride for a teammate of its spawner: Joker's
+/// let-go balloon. The grab gives that buff (`AllyRideBuffDuration` seconds, default 1; `items::ally_ride`) and the
+/// item stays out of every hand, pinned over the rider (`place_ridden`) until the ride's end destroys it. No
+/// HeldItem, no ActivateOnPickup, no OnItemPickedUp. The spawner's own grab, an opponent's and a stage item's are
+/// the normal pickup. True: the grab became a ride.
+fn ally_ride(w: &mut World, f: FighterId, it: ItemId) -> bool {
+    let data = Arc::clone(&w.data);
+    let i = item(w, it);
+    let Some(by) = i.spawner else { return false };
+    if by == f || w.fighter(by).team.team != w.fighter(f).team.team {
+        return false;
+    }
+    let p = i.def(&data).p;
+    let Some(buff) = text(p, "AllyRideBuff").filter(|s| !s.is_empty() && *s != "None") else { return false };
+    let dur = num(p, "AllyRideBuffDuration").unwrap_or(1.0);
+    let Some(buff) = w.names.get(buff) else {
+        warn_text(w, &format!("AllyRideBuff: no data for {buff}"));
+        return false;
+    };
+    let Some(b) = crate::combat::buffs::spawn_buff(w, f, buff, dur, Some(0), Some(by), true, None) else {
+        return false;
+    };
+    item_mut(w, it).ride(f);
+    let reach: Vec<FighterId> = item(w, it).reach.iter().copied().collect();
+    for g in reach {
+        track_reachable(w, g, Some(ActorRef::Item(it)), false);
+    }
+    crate::items::ally_ride::bind(w, b, it);
+    place_ridden(w, it, f);
+    let i = item(w, it);
+    if let Some(ev) = text(p, "SFX_Pickup") {
+        let (ev, x, y, fid) = (nm(w, ev), i.x, i.y, w.fighter(f).id);
+        sound(w, fid, ev, x, y);
+    }
+    true
+}
+
+/// (the fork's own) A ridden item's place: over its rider's capsule top by the item's `AllyRideHeight` (default 40).
+fn place_ridden(w: &mut World, it: ItemId, f: FighterId) {
+    let data = Arc::clone(&w.data);
+    let up = num(item(w, it).def(&data).p, "AllyRideHeight").unwrap_or(40.0);
+    let x = w.fighter(f).body.x;
+    let y = crate::fighter::body::actor_y(w, f) + crate::fighter::body::cap_half(w, f) + up;
+    let i = item_mut(w, it);
+    i.prev_x = i.x;
+    i.prev_y = i.y;
+    i.x = x;
+    i.y = y;
+}
+
+/// (the fork's own) The end of a teammate's ride (`items::ally_ride`): the balloon it rode is destroyed.
+pub fn end_ally_ride(w: &mut World, it: ItemId, f: FighterId) {
+    let Some(i) = w.actors.items.get_mut(it) else { return };
+    if i.dead || i.ridden_by != Some(f) {
+        return;
+    }
+    i.ridden_by = None;
+    destroy_item(w, it);
 }
 
 /// `spawnItemAtDeath`: an ItemActorParent child as pr's ActorClassSpawnedAtDeath: at pr's

@@ -344,11 +344,13 @@ pub enum BuffClass {
     MarcelineEmpress,
     MarcelineBard,
     MarcelineWindTunnels,
+    // the fork's own (items::ally_ride)
+    BuffC028AttachedBalloon,
 }
 
 impl BuffClass {
     /// Every class, in the order of the variants.
-    pub const ALL: [BuffClass; 300] = [
+    pub const ALL: [BuffClass; 301] = [
         BuffClass::BuffInvisibility,
         BuffClass::BuffInvisibilityFog,
         BuffClass::BuffInvulnerable,
@@ -649,6 +651,7 @@ impl BuffClass {
         BuffClass::MarcelineEmpress,
         BuffClass::MarcelineBard,
         BuffClass::MarcelineWindTunnels,
+        BuffClass::BuffC028AttachedBalloon,
     ];
 
     /// The class of a Blueprint class name: a registered one by its name, else the data's (`None`: the name is not
@@ -974,6 +977,7 @@ impl BuffClass {
             BuffClass::MarcelineEmpress => "Perk_C031_Empress_C",
             BuffClass::MarcelineBard => "Perk_C031_Bard_C",
             BuffClass::MarcelineWindTunnels => "Perk_C031_WindTunnels_C",
+            BuffClass::BuffC028AttachedBalloon => "Buff_C028AttachedBalloon_C",
         })
     }
 }
