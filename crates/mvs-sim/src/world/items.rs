@@ -873,7 +873,9 @@ pub fn update_item_reach(w: &mut World, only: Option<FighterId>) {
             let on = it.pickup_on()
                 && it.overlaps_fighter(d, fd.body.x, ay, half, rad)
                 && !(truthy(d.p, "RestrictedToTeam") && Some(fd.team.team) != team)
-                && !(flag(d.p, "CanBePickedUpByOwner") == Some(false) && Some(f) == it.spawner);
+                && !(flag(d.p, "CanBePickedUpByOwner") == Some(false) && Some(f) == it.spawner)
+                // (the fork's own: OnlySpawnerCanPickUp leaves every fighter but the spawner out, Joker's balloon)
+                && !(truthy(d.p, "OnlySpawnerCanPickUp") && it.spawner.is_some_and(|s| s != f));
             if on == it.reach.contains(&f) {
                 continue;
             }
