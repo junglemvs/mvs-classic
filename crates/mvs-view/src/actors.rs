@@ -1221,6 +1221,9 @@ impl ActorViews {
             let shown = item_shown(w, it);
             let mut meshes = Vec::new();
             m.place(host, w, &place, alpha, shown, &mut meshes);
+            if let Some(r) = it.ridden_by {
+                ride_pin(host, w, r, it.def(&w.data).p, &mut meshes);
+            }
             push_rule(out, a, meshes, &**m);
             return;
         }
@@ -1247,11 +1250,11 @@ impl ActorViews {
         // world scale 2 from then on (SetVisualSize)
         let z = vec_x(geo, "RelativeLocation", "Z").unwrap_or(0.0) * f64::from(it.scale);
         let s = if it.big_geo { 2.0 } else { vec_x(geo, "RelativeScale3D", "X").unwrap_or(1.0) * f64::from(it.scale) };
-        let mut pose = static_pose(model, x, y, q, z, s);
+        let mut meshes = vec![static_pose(model, x, y, q, z, s)];
         if let Some(r) = it.ridden_by {
-            ride_pin(host, w, r, def.p, &mut pose);
+            ride_pin(host, w, r, def.p, &mut meshes);
         }
-        out.push(ActorPose { meshes: vec![pose], ..ActorPose::default() });
+        out.push(ActorPose { meshes, ..ActorPose::default() });
     }
 
     fn present_marceline_note(
@@ -1342,13 +1345,12 @@ fn actor_bones(m: &dyn ActorMesh) -> Vec<(Arc<str>, Xform)> {
     out
 }
 
-/// A static model under an actor root at sim (`x`, `y`) turned by `q` (the view's space), the model at relative
-/// height `z` cm and uniform scale `s`.
 /// (the fork's own) A ridden item (Joker's let-go balloon under a teammate, mvs_sim's ally ride): the model's point
-/// `AllyRideKnot` of its data (model units: the string's end) moved onto the rider's higher wrist as last drawn; an item
-/// with no such field, or a rider with no wrist bone of these names, stays at the sim's place.
+/// `AllyRideKnot` of its data (model units: the string's end, on the first mesh) moved onto the rider's higher wrist as
+/// last drawn, every mesh of the item by the same; an item with no such field, or a rider with no wrist bone of these
+/// names, stays at the sim's place.
 #[allow(clippy::cast_possible_truncation)]
-fn ride_pin(host: &ActorHost<'_>, w: &World, rider: FighterId, p: &Props, pose: &mut MeshPose) {
+fn ride_pin(host: &ActorHost<'_>, w: &World, rider: FighterId, p: &Props, meshes: &mut [MeshPose]) {
     let Some(k) = p.get("AllyRideKnot").and_then(Value::as_obj) else { return };
     let knot = ["X", "Y", "Z"].map(|a| k.get(a).and_then(Value::as_f64).unwrap_or(0.0));
     let rel = Xform { loc: [0.0; 3], rot: crate::actor_view::IDENT, scale: [1.0; 3] };
@@ -1360,13 +1362,21 @@ fn ride_pin(host: &ActorHost<'_>, w: &World, rider: FighterId, p: &Props, pose: 
     else {
         return;
     };
-    let m = &mut pose.to_world;
-    for r in 0..3 {
+    let Some(first) = meshes.first() else { return };
+    let m = &first.to_world;
+    let shift: [f32; 3] = std::array::from_fn(|r| {
         let at = (0..3).map(|c| f64::from(m[r * 4 + c]) * knot[c]).sum::<f64>() + f64::from(m[r * 4 + 3]);
-        m[r * 4 + 3] += (hand[r] - at) as f32;
+        (hand[r] - at) as f32
+    });
+    for mesh in meshes {
+        for (r, d) in shift.iter().enumerate() {
+            mesh.to_world[r * 4 + 3] += d;
+        }
     }
 }
 
+/// A static model under an actor root at sim (`x`, `y`) turned by `q` (the view's space), the model at relative
+/// height `z` cm and uniform scale `s`.
 fn static_pose(m: &StaticModel, x: f64, y: f64, q: [f64; 4], z: f64, s: f64) -> MeshPose {
     let root: Mat4 = math::compose([0.0, y / 100.0, -x / 100.0], q, [1.0; 3]);
     let local = math::compose([0.0, z / 100.0, 0.0], [0.0, 0.0, 0.0, 1.0], [s; 3]);
