@@ -122,13 +122,25 @@ fn begin(w: &mut World, f: FighterId, b: BuffRef, _from: Option<FighterId>, _dur
     let m = &mut w.fighter_mut(f).moves;
     m.net_gravity = Some(GRAVITY_SCALE * v.gravity);
     m.gravity_mod_count += 1;
-    set_being_carried(w, f, true, v.above);
+    // (the port's own: a rider whose anim set has no carried clip, Taz, keeps its air machine playing, where the
+    // carried pose would hold the layer's last pose)
+    if has_carried_clip(w, f, v.above) {
+        set_being_carried(w, f, true, v.above);
+    }
     data_sfx(w, f, v.sfx_begin.as_deref());
     if let Some(e) = ext_mut(w, b) {
         e.move_in = crate::math::max(latent_frames(v.delay), 1.0);
         e.above = v.above;
         e.gravity = true;
     }
+}
+
+/// Whether fighter `f`'s anim set names the carried clip (CarriedAbove / CarriedBelow).
+fn has_carried_clip(w: &World, f: FighterId, above: bool) -> bool {
+    let key = if above { "CarriedAbove" } else { "CarriedBelow" };
+    crate::fighter::anim::montages::char_data(&w.data, &w.names, w.fighter(f).ch)
+        .and_then(|c| c.fighter.anim_set.get(key))
+        .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
 }
 
 /// The move command: `Move Vector` over `MoveDuration`, the stick's influence on it, facing the stick's side.
