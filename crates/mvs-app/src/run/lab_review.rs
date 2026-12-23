@@ -35,6 +35,8 @@ struct Clip {
     root: Kept,
     frames: Vec<Tick>,
     pins: Vec<Option<Pins>>,
+    /// The slot the player drove.
+    me: usize,
     first: u32,
     from: u32,
     end: u32,
@@ -121,6 +123,8 @@ pub(super) struct Attempts {
     review: Option<Box<Review>>,
     notice: Option<(usize, f64, u32)>,
     empty_until: f64,
+    /// The slot the player drives.
+    me: usize,
 }
 impl Attempts {
     /// Allocate on the first enabled frame only. Disabling drops snapshots and saved clips together.
@@ -156,9 +160,11 @@ impl Attempts {
             h.saves.push_back(Kept { tick: h.tick, world: w.clone(), bots: bots.to_vec() });
         }
     }
-    pub(super) fn after(&mut self, w: &World, input: Pair) {
+    /// `me`: the slot the player drives.
+    pub(super) fn after(&mut self, w: &World, input: Pair, me: usize) {
+        self.me = me;
         let h = &mut self.history;
-        let s = Contacts::read(w);
+        let s = Contacts::read(w, me);
         let f = Tick { input, hash: hash_of(w), hits: s.hits, damage: s.damage };
         for c in &mut self.clips {
             if h.tick <= c.limit && h.tick == c.last() + 1 {
@@ -166,7 +172,7 @@ impl Attempts {
             }
         }
         h.frames.push_back(f);
-        let done = h.detector.observe(w, h.tick, input[0], &s);
+        let done = h.detector.observe(w, me, h.tick, input[me], &s);
         h.tick += 1;
         if done {
             self.save();
@@ -189,6 +195,7 @@ impl Attempts {
             root: root.clone(),
             frames,
             pins: h.pins.clone(),
+            me: self.me,
             first: a.first,
             from,
             end,
@@ -411,7 +418,7 @@ impl Attempts {
                 number: r.at + 1,
                 count: self.clips.len(),
                 hits: c.hits(),
-                damage: world.fighter(world.players[1]).stats.damage,
+                damage: world.fighter(world.players[1 - c.me]).stats.damage,
                 lo: c.lo,
                 hi: c.hi,
                 first,
@@ -495,7 +502,7 @@ mod tests {
                 w.events.clear();
                 a.before(&w, &[], None);
                 w.step(&x);
-                a.after(&w, x);
+                a.after(&w, x, 0);
                 if a.history.detector.active.is_some() {
                     if i == 0 {
                         assert!(matches!(hud(&a), Some(Overlay::Recording)));

@@ -239,7 +239,9 @@ impl MatchLoop {
         let slots = crate::lab_setup::lab_slots(config);
         let mut changed = false;
         for (i, bot) in self.bots.iter_mut().enumerate() {
-            let (Some(old), Some(&slot)) = (bot.as_mut(), slots.get(i)) else { continue };
+            // (Switch Character: the bot in the player's slot is the driven slot's)
+            let entry = if i == 0 { self.lab_drives } else { i };
+            let (Some(old), Some(&slot)) = (bot.as_mut(), slots.get(entry)) else { continue };
             let want = config.players[slot].bot_difficulty;
             if want == 0 || self.lab_bot_behaviors.get(i) == Some(&want) {
                 continue;
@@ -256,6 +258,42 @@ impl MatchLoop {
         }
         if changed {
             with_workers(&mut self.bots);
+        }
+    }
+
+    /// (the port's own) Switch Character, between two ticks: the player's device and the first bot trade fighters, or
+    /// trade back. The fighters stay as they are; the bot goes on under a new controller of its behavior, with the old
+    /// one's idle flag and clock. A restarted match begins untraded, so its first tick trades again while the switch
+    /// is on.
+    pub(super) fn sync_lab_switch(&mut self) {
+        let on = self.lab.as_ref().is_some_and(|l| l.menu.session.switched);
+        if on == (self.lab_drives != 0) {
+            return;
+        }
+        let other = if on {
+            if self.bots.first().is_none_or(Option::is_some) {
+                return;
+            }
+            let Some(i) = self.bots.iter().position(Option::is_some) else { return };
+            i
+        } else {
+            self.lab_drives
+        };
+        let Some(trees) = self.world.bot_trees.clone() else { return };
+        self.bots.swap(0, other);
+        self.lab_bot_behaviors.swap(0, other);
+        let at = if on { 0 } else { other };
+        if let Some(old) = &mut self.bots[at] {
+            let mut new = Self::lab_bot_of(&trees, self.lab_bot_behaviors[at]);
+            new.idle = old.idle;
+            new.ticks = old.ticks;
+            new.now = old.now;
+            *old = new;
+        }
+        with_workers(&mut self.bots);
+        self.lab_drives = if on { other } else { 0 };
+        if let Some(a) = &mut self.attempts {
+            a.cut();
         }
     }
 
