@@ -45,6 +45,8 @@ pub struct LabState {
     /// The quit dialog's OK while matchmaking (TrainGameMode Back To Matchmaking), taken by the host.
     back_request: bool,
     pub analysis: bool,
+    /// (the port's own) Switch Character: the match loop trades the player's and the first bot's fighters.
+    pub switched: bool,
 }
 
 impl LabState {
@@ -61,6 +63,7 @@ impl LabState {
             matchmaking: false,
             back_request: false,
             analysis: false,
+            switched: false,
         }
     }
 
@@ -131,6 +134,12 @@ impl LabSession for LabState {
     }
     fn set_analysis(&mut self, on: bool) {
         self.analysis = on;
+    }
+    fn switched(&self) -> bool {
+        self.switched
+    }
+    fn set_switched(&mut self, on: bool) {
+        self.switched = on;
     }
     fn pause(&mut self, on: bool) {
         self.pause_request = Some(on);

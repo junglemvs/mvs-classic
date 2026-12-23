@@ -1123,6 +1123,7 @@ const LP_HIDE_PERKS: u32 = 15;
 const LP_PERKS_SAVED: u32 = 16;
 const LP_PERKS_EXITED: u32 = 17;
 const LP_ANALYSIS: u32 = 20;
+const LP_SWITCH: u32 = 21;
 const LP_EXPERIMENTAL: u32 = 18;
 const LP_MUTATORS: u32 = 19;
 
@@ -1180,6 +1181,8 @@ impl LabPanel {
         Self::set_toggle(cx, "toggleLabTools", on);
         let analysis = cx.lab.as_ref().is_some_and(|s| s.analysis_on());
         Self::set_toggle(cx, "toggleAnalysis", analysis);
+        let switched = cx.lab.as_ref().is_some_and(|s| s.switched());
+        Self::set_toggle(cx, "toggleSwitchCharacter", switched);
         self.poll_config(cx);
     }
 
@@ -1311,6 +1314,7 @@ impl LabPanel {
             "toggleHurtboxes",
             "toggleLabTools",
             "toggleAnalysis",
+            "toggleSwitchCharacter",
         ];
         let mut l = vec![inter(cx, "buttonResume")];
         l.extend(toggles.iter().map(|n| inter(cx, n)));
@@ -1490,12 +1494,15 @@ impl Controller for LabPanel {
             e.perks_saved_event.add(Handler { owner: me, id: LP_PERKS_SAVED });
             e.exited_event.add(Handler { owner: me, id: LP_PERKS_EXITED });
         });
-        // Both switches use the layout of Hazards Enabled. Analysis belongs to the current Lab session.
+        // The switches use the layout of Hazards Enabled. Analysis and Switch Character belong to the current Lab
+        // session.
         let hazards = find(cx, "toggleHazardsEnabled");
         let analysis = cx.lab.as_ref().is_some_and(|s| s.analysis_on());
+        let switched = cx.lab.as_ref().is_some_and(|s| s.switched());
         for (name, label, on, id) in [
             ("toggleLabTools", custom_text::LAB_TOOLS_LABEL, cx.prefs.lab.tools_on, LP_TOOLS),
             ("toggleAnalysis", custom_text::ANALYSIS_MODE, analysis, LP_ANALYSIS),
+            ("toggleSwitchCharacter", custom_text::SWITCH_CHARACTER, switched, LP_SWITCH),
         ] {
             let tw = MenuView::create(cx, "UI_ToggleSwitchRework");
             {
@@ -1580,6 +1587,11 @@ impl Controller for LabPanel {
             LP_ANALYSIS => {
                 if let (Some(s), Some(&on)) = (cx.lab.as_mut(), arg.downcast_ref::<bool>()) {
                     s.set_analysis(on);
+                }
+            }
+            LP_SWITCH => {
+                if let (Some(s), Some(&on)) = (cx.lab.as_mut(), arg.downcast_ref::<bool>()) {
+                    s.set_switched(on);
                 }
             }
             LP_EXPERIMENTAL => Self::show_page(cx, LAB_EXPERIMENTAL_MODAL, lab_experimental_page()),

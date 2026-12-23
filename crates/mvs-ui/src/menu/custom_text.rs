@@ -50,6 +50,7 @@ pub fn custom_map_name(key: &str) -> &str {
 }
 
 pub const ANALYSIS_MODE: &str = "Analysis Mode";
+pub const SWITCH_CHARACTER: &str = "Switch Character";
 pub const LAB_TOOLS_LABEL: &str = "Lab Tools";
 pub const EXPERIMENTAL_BUTTON: &str = "EXPERIMENTAL";
 pub const EXPERIMENTAL_TITLE: &str = "Experimental";

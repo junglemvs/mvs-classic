@@ -346,6 +346,8 @@ pub struct MatchLoop {
     /// The EBotBehavior each Lab bot's controller was made of (0 none): a slot's new behaviour in the Lab's config
     /// makes it a new controller at the next Spawn All Players (`lab_reset`).
     lab_bot_behaviors: Vec<u8>,
+    /// (the port's own) The slot the Lab's player drives with Switch Character on; 0 their own.
+    lab_drives: usize,
     fighters: Vec<FighterPose>,
     actors: Vec<ActorPose>,
     /// The frame's ticks' events.
@@ -1348,6 +1350,7 @@ impl MatchLoop {
             inputs: Vec::new(),
             bots,
             lab_bot_behaviors,
+            lab_drives: 0,
             fighters: Vec::new(),
             actors: Vec::new(),
             events: Vec::new(),
@@ -1607,6 +1610,7 @@ impl MatchLoop {
         let n = self.world.players.len();
         self.inputs.clear();
         self.inputs.resize(n, NO_INPUT);
+        self.sync_lab_switch();
         let mut recorded = None;
         match &mut self.ticks {
             Ticks::Replay(r) => {
@@ -1642,7 +1646,9 @@ impl MatchLoop {
                         set_strafe(&mut self.world, slot, strafe);
                         continue;
                     }
-                    if let Some(d) = sh.devices.device(slot) {
+                    // (Switch Character: the player's device drives the fighter they traded for)
+                    let seat = if slot == self.lab_drives { 0 } else { slot };
+                    if let Some(d) = sh.devices.device(seat) {
                         if test_3d {
                             strafe = pad_strafe(d) + if d.keyboard() { keys } else { 0.0 };
                         }
@@ -1708,7 +1714,7 @@ impl MatchLoop {
             t.apply_pins(&mut self.world, tools_on);
         }
         if let Some(a) = &mut self.attempts {
-            a.after(&self.world, [self.inputs[0], self.inputs[1]]);
+            a.after(&self.world, [self.inputs[0], self.inputs[1]], self.lab_drives);
         }
         if let Some(d) = self.lab_reset_pending.take() {
             self.lab_reset(sh, &d);

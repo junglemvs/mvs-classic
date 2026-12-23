@@ -14,9 +14,10 @@ pub(super) struct Contacts {
 }
 
 impl Contacts {
-    pub(super) fn read(w: &World) -> Self {
-        let player = w.fighter(w.players[0]);
-        let bot = w.fighter(w.players[1]);
+    /// The step's contacts; `me`: the slot the player drives (1 with Switch Character on).
+    pub(super) fn read(w: &World, me: usize) -> Self {
+        let player = w.fighter(w.players[me]);
+        let bot = w.fighter(w.players[1 - me]);
         let mut c = Self::default();
         for e in &w.events {
             match *e {
@@ -50,7 +51,7 @@ struct Intent {
     equip: Option<u32>,
 }
 impl Intent {
-    fn observe(&mut self, w: &World, x: InputState, t: u32) -> Option<u32> {
+    fn observe(&mut self, w: &World, me: usize, x: InputState, t: u32) -> Option<u32> {
         let old = self.previous;
         if x.attack && !old.attack
             || x.special && !old.special
@@ -65,7 +66,7 @@ impl Intent {
             self.special = Some(t)
         }
         self.previous = x;
-        let owner = w.players[0];
+        let owner = w.players[me];
         if fighter::active_montage_name(w, owner)
             .is_some_and(|id| w.names.str(id) == "HarleyQuinn_Item_EquipBatBomb_Montage")
         {
@@ -103,7 +104,7 @@ impl Intent {
         for (slot, f) in w.players.iter().enumerate() {
             for b in &w.fighter(*f).buffs.buffs {
                 match w.names.str(b.cls) {
-                    "Buff_BatmanOnHitApplyBuff_C" if slot == 0 => track((3, i64::from(b.serial)), self.special),
+                    "Buff_BatmanOnHitApplyBuff_C" if slot == me => track((3, i64::from(b.serial)), self.special),
                     "Buff_DelayKnockUp_C" if matches!(&b.ext,mvs_sim::combat::BuffExt::DelayKnockUp(e) if e.by==Some(owner)) => {
                         track((4, i64::from(b.serial)), lead.or(self.last))
                     }
@@ -133,8 +134,8 @@ pub(super) struct Detector {
 impl Detector {
     /// Finish on a counter, KO, the history limit or 24 free ticks. Allow 12 more
     /// free ticks when a fresh press after contact might still connect.
-    pub(super) fn observe(&mut self, w: &World, t: u32, input: InputState, c: &Contacts) -> bool {
-        let lead = self.intent.observe(w, input, t);
+    pub(super) fn observe(&mut self, w: &World, me: usize, t: u32, input: InputState, c: &Contacts) -> bool {
+        let lead = self.intent.observe(w, me, input, t);
         if c.hits != 0 {
             let press = self.intent.last.filter(|l| t - l <= 120);
             let a = self.active.get_or_insert_with(|| {
@@ -151,7 +152,7 @@ impl Detector {
             return self.active.is_some();
         }
         let Some(a) = self.active.as_mut() else { return false };
-        let bot = w.players[1];
+        let bot = w.players[1 - me];
         if a.last < t && !fighter::in_hitstun(w, bot) && w.fighter(bot).hit.hitpause <= 0. {
             a.free += 1;
         }

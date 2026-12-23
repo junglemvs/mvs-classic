@@ -83,6 +83,11 @@ pub trait LabSession {
         false
     }
     fn set_analysis(&mut self, _on: bool) {}
+    /// (the port's own) Switch Character: the player drives the first bot's fighter and that bot the player's.
+    fn switched(&self) -> bool {
+        false
+    }
+    fn set_switched(&mut self, _on: bool) {}
     /// TrainingGameState.OnTrainingConfigUpdateFromServer: the config broadcast since the last call.
     fn take_config(&mut self) -> Option<LabConfig>;
     /// MatchmakingHandler.bIsMatchmaking: the online queue searches while the Lab runs (Wait in the Lab).
