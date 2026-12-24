@@ -786,6 +786,10 @@ pub(crate) struct ActorViews {
     pub(crate) undrawn: BTreeSet<String>,
     /// The tutorial's Meeseeks (stage actors).
     meeseeks: crate::tutorial_meeseeks::MeeseeksViews,
+    /// The fork's own 'LingerAfterDeath': the last pose of each projectile whose class has it, with its linger in
+    /// ticks, and the poses still drawn after their projectile is gone, with the tick they end.
+    linger_last: HashMap<ProjectileId, (ActorPose, i32)>,
+    lingering: Vec<(ActorPose, i32)>,
 }
 
 /// `carryHidden`: Buff_ProjectileThroughTunnel on the actor hides its root's children.
@@ -1002,6 +1006,36 @@ impl ActorViews {
         }
     }
 
+    /// The fork's own 'LingerAfterDeath' (seconds; Joker's box cannon, seen for a moment after its blast): a projectile
+    /// of a class with it stays drawn in its last pose that long after it is gone. The view's alone: the world has no
+    /// part in it.
+    fn linger(&mut self, w: &World, out: &mut Vec<ActorPose>) {
+        let now = w.flow.tick;
+        for pose in out.iter() {
+            let Some(ActorRef::Projectile(id)) = pose.actor else { continue };
+            let Some(pr) = w.actors.projectiles.get(id) else { continue };
+            let Some(owner) = pr.owner else { continue };
+            let secs = mvs_sim::fighter::common::actor_def(w, ActorRef::Fighter(owner), pr.cls)
+                .and_then(|d| d.p.get("LingerAfterDeath"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            if secs > 0.0 {
+                let ghost = ActorPose { actor: None, bones: Vec::new(), second: None, ..pose.clone() };
+                self.linger_last.insert(id, (ghost, (secs * 60.0).round() as i32));
+            }
+        }
+        let gone: Vec<ProjectileId> =
+            self.linger_last.keys().copied().filter(|id| w.actors.projectiles.get(*id).is_none()).collect();
+        for id in gone {
+            if let Some((pose, ticks)) = self.linger_last.remove(&id) {
+                self.lingering.push((pose, now + ticks));
+            }
+        }
+        // (a rewind past a pose's start drops it)
+        self.lingering.retain(|(_, until)| now < *until && *until - now <= 600);
+        out.extend(self.lingering.iter().map(|(p, _)| p.clone()));
+    }
+
     /// The views whose id names another actor now end, with `gone` those of the actors gone from the world too
     /// (placeProjectiles' drop).
     fn drop_stale(&mut self, w: &World, gone: bool) {
@@ -1166,6 +1200,7 @@ impl ActorViews {
             let s = vec_x(sm, "RelativeScale3D", "X").unwrap_or(1.0) * scale;
             out.push(ActorPose { meshes: vec![static_pose(model, x, y, q, z, s)], ..ActorPose::default() });
         }
+        self.linger(w, out);
         for (id, it) in w.actors.items.iter() {
             self.present_item(host, w, id, it, alpha, out);
         }
