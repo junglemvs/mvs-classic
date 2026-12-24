@@ -491,6 +491,403 @@ pub fn install_char_mod_file(bundle_path: &Path, store_dir: &Path) -> Result<Str
     Ok(log)
 }
 
+// ---- (the fork's own) several bundles in one layer
+
+/// A bundle read for [`install_char_mods`]: its key, its packs (extracted beside the layer) and its tune.
+struct ReadBundle {
+    key: String,
+    packs: Vec<(String, PathBuf)>,
+    tune: Option<Vec<u8>>,
+}
+
+/// (the fork's own) Builds the store's characters layer from every bundle in `bundles`, in their order: each
+/// character's own entries side by side, and an entry the base store has too (the roster, the HUD, the sound bank's
+/// init, the podium, the particles' owners) is the base one with what each bundle added to it, so no bundle wipes
+/// another's. A bundle whose key `off` names is listed with the hash `off-<key>` and no data (the launcher's switch
+/// row stays). Unlike [`install_char_mod_file`] the layer is rebuilt whole each time.
+pub fn install_char_mods(bundles: &[PathBuf], store_dir: &Path, off: &dyn Fn(&str) -> bool) -> Result<String, String> {
+    let base_store_file = store_dir.join("store.json");
+    let base_text =
+        std::fs::read_to_string(&base_store_file).map_err(|e| format!("read {}: {e}", base_store_file.display()))?;
+    let base_manifest: Manifest =
+        serde_json::from_str(&base_text).map_err(|e| format!("parse {}: {e}", base_store_file.display()))?;
+    let base_pack = |kind: &str| -> Option<Pack> {
+        let r = base_manifest.kinds.get(kind)?;
+        Pack::open(kind, store_dir.join(&r.file)).ok()
+    };
+    let base_gd = base_pack(mvs_data::KIND).ok_or_else(|| "open base gamedata".to_owned())?;
+    let idx_bytes = base_gd.bytes(mvs_data::path::INDEX).map_err(|e| format!("read base GameData/Index: {e}"))?;
+    let mut gd_index: mvs_data::Index =
+        mvs_data::decode(&idx_bytes).map_err(|e| format!("decode base GameData/Index: {e}"))?;
+
+    let _lock = StoreLock::take(store_dir).map_err(|e| format!("store lock: {e}"))?;
+    let layer = chars_dir(store_dir);
+    std::fs::create_dir_all(&layer).map_err(|e| format!("{}: {e}", layer.display()))?;
+    let run = run_id();
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let mut log = String::new();
+    let _ = writeln!(log, "=== MVS CLASSIC INSTALL CHARACTER MODS ===");
+    let mut read: Vec<ReadBundle> = Vec::new();
+    let mut characters: Vec<CharsEntry> = Vec::new();
+    let mut tmp_files: Vec<PathBuf> = Vec::new();
+    let result = (|| -> Result<(), String> {
+        for (n, b) in bundles.iter().enumerate() {
+            let entries = zip::entries(b)?;
+            let find = |name: &str| entries.iter().find(|e| e.name.eq_ignore_ascii_case(name));
+            let me = find("charmod.json").ok_or_else(|| format!("{}: missing charmod.json", b.display()))?;
+            let mut mb = Vec::new();
+            zip::extract_entry(b, me.index, MAX_ENTRY_BYTES, &mut mb)?;
+            let m: CharModManifest =
+                serde_json::from_slice(&mb).map_err(|e| format!("{}: bad charmod.json: {e}", b.display()))?;
+            if m.format != CHAR_MOD_FORMAT {
+                return Err(format!("{}: unsupported charmod format {}", b.display(), m.format));
+            }
+            validate_key(&m.key)?;
+            if read.iter().any(|r| r.key == m.key) || characters.iter().any(|c| c.key == m.key) {
+                let _ = writeln!(log, "skipped {}: a second bundle of {:?}", b.display(), m.key);
+                continue;
+            }
+            let file = b.file_name().map_or_else(|| "char.mvschar".into(), |x| x.to_string_lossy().into_owned());
+            let bytes = std::fs::metadata(b).map_or(0, |x| x.len());
+            if off(&m.key) {
+                let hash = format!("off-{}", m.key);
+                characters.push(CharsEntry { key: m.key.clone(), file, bytes: 0, hash, modified: now_ms });
+                let _ = writeln!(log, "off:       {:?}", m.key);
+                continue;
+            }
+            let mut packs = Vec::new();
+            for kind in m.kinds.keys().filter(|k| ALLOWED_KINDS.contains(&k.as_str())) {
+                let ze = find(&format!("packs/{kind}.pack"))
+                    .ok_or_else(|| format!("{}: missing packs/{kind}.pack", b.display()))?;
+                let p = layer.join(format!("src-{n}-{kind}-{run}.tmp.pack"));
+                tmp_files.push(p.clone());
+                let mut f = std::io::BufWriter::new(
+                    std::fs::File::create(&p).map_err(|e| format!("{}: {e}", p.display()))?,
+                );
+                zip::extract_entry(b, ze.index, MAX_ENTRY_BYTES, &mut f)?;
+                std::io::Write::flush(&mut f).map_err(|e| format!("{}: {e}", p.display()))?;
+                packs.push((kind.clone(), p));
+            }
+            let Some((_, gd)) = packs.iter().find(|(k, _)| k == mvs_data::KIND) else {
+                return Err(format!("{}: bundle contained no gamedata pack", b.display()));
+            };
+            let char_path = mvs_data::path::char(&m.key);
+            let cb = Pack::open(mvs_data::KIND, gd)
+                .and_then(|p| p.bytes(&char_path))
+                .map_err(|e| format!("read {char_path} from {}: {e}", b.display()))?;
+            let decoded: mvs_data::CharData =
+                mvs_data::decode(&cb).map_err(|e| format!("decode bundled CharData {:?}: {e}", m.key))?;
+            if decoded.custom.is_none() {
+                return Err(format!("bundled character {:?} is missing custom metadata", m.key));
+            }
+            if !gd_index.characters.contains(&m.key) {
+                gd_index.characters.push(m.key.clone());
+            }
+            let mut tune = None;
+            if let Some(te) = find("tune.json") {
+                let mut t = Vec::new();
+                zip::extract_entry(b, te.index, MAX_ENTRY_BYTES, &mut t)?;
+                tune = Some(t);
+            }
+            for skin in entries.iter().filter(|e| {
+                e.name.strip_prefix("skins/").is_some_and(|x| x.ends_with(".mvsskins") && !x.contains(['/', '\\', ':']))
+            }) {
+                let mods = store_dir.parent().unwrap_or(store_dir).join("mods");
+                std::fs::create_dir_all(&mods).map_err(|e| format!("{}: {e}", mods.display()))?;
+                let to = mods.join(&skin.name["skins/".len()..]);
+                let mut s = Vec::new();
+                zip::extract_entry(b, skin.index, MAX_ENTRY_BYTES, &mut s)?;
+                std::fs::write(&to, s).map_err(|e| format!("write {}: {e}", to.display()))?;
+            }
+            let hash = format!("mvschar-{}-{run}", m.key);
+            characters.push(CharsEntry { key: m.key.clone(), file, bytes, hash, modified: now_ms });
+            let _ = writeln!(log, "installed: {:?} ({} packs)", m.key, packs.len());
+            read.push(ReadBundle { key: m.key, packs, tune });
+        }
+        Ok(())
+    })();
+    let built = result.and_then(|()| {
+        let mut kinds: Vec<String> = Vec::new();
+        for r in &read {
+            for (k, _) in &r.packs {
+                if !kinds.contains(k) {
+                    kinds.push(k.clone());
+                }
+            }
+        }
+        let mut out_kinds: IndexMap<String, KindRecord> = IndexMap::new();
+        for kind in &kinds {
+            let file_name = format!("{kind}-{run}.pack");
+            let mut writer =
+                PackWriter::create(&layer.join(&file_name)).map_err(|e| format!("create {file_name}: {e}"))?;
+            let srcs: Vec<(usize, Pack)> = read
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| r.packs.iter().find(|(k, _)| k == kind).map(|(_, p)| (i, p)))
+                .map(|(i, p)| Pack::open(kind, p).map(|p| (i, p)).map_err(|e| format!("open {}: {e}", p.display())))
+                .collect::<Result<_, _>>()?;
+            if kind == mvs_data::KIND {
+                let enc = mvs_data::value::encode(&gd_index).map_err(|e| format!("encode Index: {e}"))?;
+                writer.add(mvs_data::path::INDEX, "application/octet-stream", &enc).map_err(|e| e.to_string())?;
+                for (i, p) in &srcs {
+                    let cp = mvs_data::path::char(&read[*i].key);
+                    let b = p.bytes(&cp).map_err(|e| format!("read {cp}: {e}"))?;
+                    writer.add(&cp, "application/octet-stream", &b).map_err(|e| e.to_string())?;
+                }
+            } else {
+                let base = base_pack(kind);
+                let mut paths: Vec<String> = Vec::new();
+                for (_, p) in &srcs {
+                    for x in p.paths() {
+                        if !paths.iter().any(|q| q == x) {
+                            paths.push(x.to_owned());
+                        }
+                    }
+                }
+                for path in &paths {
+                    let have: Vec<&(usize, Pack)> = srcs.iter().filter(|(_, p)| p.has(path)).collect();
+                    let ct = have
+                        .last()
+                        .and_then(|(_, p)| p.content_type(path))
+                        .unwrap_or("application/octet-stream")
+                        .to_owned();
+                    let base_bytes = base.as_ref().filter(|b| b.has(path)).and_then(|b| b.bytes(path).ok());
+                    let mut bytes: Option<Vec<u8>> = None;
+                    if let Some(bb) = &base_bytes
+                        && have.len() > 1
+                    {
+                        bytes = merged_entry(bb, have.iter().filter_map(|(_, p)| p.bytes(path).ok()));
+                        if bytes.is_none() {
+                            let _ = writeln!(log, "{path}: not merged (the last bundle's kept)");
+                        }
+                    }
+                    let bytes = match bytes {
+                        Some(b) => b,
+                        None => have
+                            .last()
+                            .ok_or_else(|| format!("{path}: no bundle"))?
+                            .1
+                            .bytes(path)
+                            .map_err(|e| format!("read {path}: {e}"))?,
+                    };
+                    writer.add(path, &ct, &bytes).map_err(|e| e.to_string())?;
+                }
+            }
+            let summary = writer.finish().map_err(|e| format!("finish {file_name}: {e}"))?;
+            let version = base_manifest.kinds.get(kind).map_or(0, |r| r.version);
+            let record = KindRecord {
+                file: file_name,
+                version,
+                entries: summary.entries,
+                bytes: summary.bytes,
+                failed: 0,
+                partial: false,
+                reads: IndexMap::new(),
+            };
+            out_kinds.insert(kind.clone(), record);
+        }
+        Ok(out_kinds)
+    });
+    for t in &tmp_files {
+        let _ = std::fs::remove_file(t);
+    }
+    let out_kinds = built?;
+    for r in &read {
+        if let Some(t) = &r.tune {
+            let dest = layer.join(format!("{}.tune.json", r.key));
+            std::fs::write(&dest, t).map_err(|e| format!("write {}: {e}", dest.display()))?;
+        }
+    }
+    let chars_manifest = CharsManifest {
+        format: CHARS_FORMAT,
+        build_id: base_manifest.build_id.clone(),
+        characters,
+        base: base_manifest.kinds.iter().map(|(k, r)| (k.clone(), r.file.clone())).collect(),
+        kinds: out_kinds,
+    };
+    write_chars(&layer, &chars_manifest).map_err(|e| format!("write chars manifest: {e}"))?;
+    let _ = clean_store(&layer, Some(&chars_manifest.as_manifest()), &|_| false);
+    Ok(log)
+}
+
+/// An entry the base store has, with what each bundle's copy added to it; `None`: not a JSON entry.
+fn merged_entry(base: &[u8], copies: impl Iterator<Item = Vec<u8>>) -> Option<Vec<u8>> {
+    let (head, base_v, tail) = json_entry(base)?;
+    let mut cur = base_v.clone();
+    for c in copies {
+        let (_, his, _) = json_entry(&c)?;
+        merge_json(&mut cur, Some(&base_v), &his);
+    }
+    Some(json_entry_bytes(&head, &cur, &tail))
+}
+
+/// An entry's JSON: a `MV..` header (4 bytes, then the text's length) or plain text with what follows it.
+fn json_entry(b: &[u8]) -> Option<(Vec<u8>, J, Vec<u8>)> {
+    if b.starts_with(b"MVGD") {
+        return None;
+    }
+    if b.starts_with(b"MV") && b.len() >= 8 {
+        let n = u32::from_le_bytes(b[4..8].try_into().ok()?) as usize;
+        let text = b.get(8..8 + n)?;
+        let v: J = serde_json::from_slice(text).ok()?;
+        return Some((b[..4].to_vec(), v, Vec::new()));
+    }
+    let mut it = serde_json::Deserializer::from_slice(b).into_iter::<J>();
+    let v = it.next()?.ok()?;
+    let end = it.byte_offset();
+    Some((Vec::new(), v, b[end..].to_vec()))
+}
+
+fn json_entry_bytes(head: &[u8], v: &J, tail: &[u8]) -> Vec<u8> {
+    let text = serde_json::to_vec(v).unwrap_or_default();
+    if head.is_empty() {
+        let mut out = text;
+        out.extend_from_slice(tail);
+        return out;
+    }
+    let mut out = vec![0u8; (8 + text.len() + 15) & !15];
+    out[..4].copy_from_slice(head);
+    out[4..8].copy_from_slice(&u32::try_from(text.len()).unwrap_or(u32::MAX).to_le_bytes());
+    out[8..8 + text.len()].copy_from_slice(&text);
+    out
+}
+
+/// What `his` (a bundle's copy) added to `base`, added to `cur`: new keys, changed values, new list items (after
+/// the item they follow in `his`); a list item with a key / id / slug / name the base has is replaced.
+fn merge_json(cur: &mut J, base: Option<&J>, his: &J) {
+    if base == Some(his) {
+        return;
+    }
+    match (cur, his) {
+        (J::Obj(c), J::Obj(h)) => {
+            let b = match base {
+                Some(J::Obj(b)) => Some(b),
+                _ => None,
+            };
+            for (k, hv) in h {
+                let bv = b.and_then(|b| b.get(k));
+                match c.get_mut(k) {
+                    Some(cv) => merge_json(cv, bv, hv),
+                    None => {
+                        c.insert(k.clone(), hv.clone());
+                    }
+                }
+            }
+        }
+        (J::Arr(c), J::Arr(h)) => {
+            let b: &[J] = match base {
+                Some(J::Arr(b)) => b,
+                _ => &[],
+            };
+            for (i, item) in h.iter().enumerate() {
+                if b.contains(item) || c.contains(item) {
+                    continue;
+                }
+                if let Some(id) = item.id()
+                    && b.iter().any(|x| x.id() == Some(id))
+                    && let Some(j) = c.iter().position(|x| x.id() == Some(id))
+                {
+                    c[j] = item.clone();
+                    continue;
+                }
+                let at = i.checked_sub(1).and_then(|p| c.iter().position(|x| *x == h[p])).map_or(c.len(), |p| p + 1);
+                c.insert(at, item.clone());
+            }
+        }
+        (c, h) => *c = h.clone(),
+    }
+}
+
+/// JSON with its key order and its integers kept (an entry is written back as the game wrote it).
+#[derive(Clone, Debug, PartialEq)]
+enum J {
+    Null,
+    Bool(bool),
+    Int(i64),
+    UInt(u64),
+    Num(f64),
+    Str(String),
+    Arr(Vec<J>),
+    Obj(IndexMap<String, J>),
+}
+
+impl J {
+    /// A list item's identity: its key / id / slug / name.
+    fn id(&self) -> Option<&str> {
+        let J::Obj(o) = self else { return None };
+        ["key", "id", "slug", "name"].iter().find_map(|k| match o.get(*k) {
+            Some(J::Str(s)) => Some(s.as_str()),
+            _ => None,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for J {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<J, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = J;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON")
+            }
+            fn visit_unit<E>(self) -> Result<J, E> {
+                Ok(J::Null)
+            }
+            fn visit_none<E>(self) -> Result<J, E> {
+                Ok(J::Null)
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<J, E> {
+                Ok(J::Bool(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<J, E> {
+                Ok(J::Int(v))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<J, E> {
+                Ok(J::UInt(v))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<J, E> {
+                Ok(J::Num(v))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<J, E> {
+                Ok(J::Str(v.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<J, E> {
+                Ok(J::Str(v))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> Result<J, A::Error> {
+                let mut v = Vec::new();
+                while let Some(x) = a.next_element()? {
+                    v.push(x);
+                }
+                Ok(J::Arr(v))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> Result<J, A::Error> {
+                let mut m = IndexMap::new();
+                while let Some((k, v)) = a.next_entry::<String, J>()? {
+                    m.insert(k, v);
+                }
+                Ok(J::Obj(m))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+impl Serialize for J {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            J::Null => s.serialize_unit(),
+            J::Bool(b) => s.serialize_bool(*b),
+            J::Int(n) => s.serialize_i64(*n),
+            J::UInt(n) => s.serialize_u64(*n),
+            J::Num(n) => s.serialize_f64(*n),
+            J::Str(x) => s.serialize_str(x),
+            J::Arr(a) => a.serialize(s),
+            J::Obj(o) => o.serialize(s),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

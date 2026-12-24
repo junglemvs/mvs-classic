@@ -26,8 +26,8 @@ pub mod reparent_material;
 pub mod ue5_combat;
 
 pub use char_mod::{
-    export_char_tune_file, install_char_mod_file, pack_char_mod_file, run_export_char_tune, run_install_char_mod,
-    run_pack_char_mod,
+    export_char_tune_file, install_char_mod_file, install_char_mods, pack_char_mod_file, run_export_char_tune,
+    run_install_char_mod, run_pack_char_mod,
 };
 pub use encode_anim::encode_ue_anim_sequence;
 pub use encode_mesh::encode_ue_skeletal_mesh;

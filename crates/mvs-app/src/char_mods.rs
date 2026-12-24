@@ -17,6 +17,8 @@ pub fn mods_dir_of_store(store_dir: &Path) -> PathBuf {
 const STAMPS: &str = "mvschar-installed.txt";
 /// The install log a player can read (the game has no console on Windows).
 const LOG: &str = "mvschar-install.log";
+/// (the fork's own) The stamps file's line for the characters' switches: the keys switched off, sorted.
+const OFF_STAMP: &str = "*off";
 
 /// A file the player can drop: a character bundle, a live tune, a single-file skin mod or a perk pack.
 pub fn is_droppable(p: &Path) -> bool {
@@ -202,19 +204,31 @@ pub fn install_dropped(store_dir: &Path) -> Vec<String> {
     let mut stamps: Vec<(String, String)> =
         old.lines().filter_map(|l| l.split_once('\t')).map(|(n, s)| (n.to_owned(), s.to_owned())).collect();
     let mut notes = Vec::new();
+    // (the fork's own) every bundle in one layer, rebuilt whole when one is new or changed or a character's switch
+    // (`<key>.off` in the mods folder) changed: the switches are noted as the stamp line OFF_STAMP
+    let off = |key: &str| dir.join(format!("{key}.off")).exists();
+    let mut want: Vec<(String, String)> = Vec::new();
     for b in &bundles {
         let name = b.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
         let Some(now) = stamp_of(b) else { continue };
-        if stamps.iter().any(|(n, s)| *n == name && *s == now) {
-            continue;
-        }
-        match mvs_import::relaunch::install_char_mod_file(b, store_dir) {
-            Ok(_) => {
-                notes.push(format!("installed {name}"));
-                stamps.retain(|(n, _)| *n != name);
-                stamps.push((name, now));
+        want.push((name, now));
+    }
+    let mut offs: Vec<String> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".off")).map(str::to_owned))
+        .collect();
+    offs.sort();
+    want.push((OFF_STAMP.to_owned(), offs.join(",")));
+    let same = want.iter().all(|w| stamps.contains(w)) && stamps.iter().all(|s| want.contains(s));
+    if !same {
+        match mvs_import::relaunch::install_char_mods(&bundles, store_dir, &off) {
+            Ok(log) => {
+                notes.extend(log.lines().skip(1).map(str::to_owned));
+                stamps = want;
             }
-            Err(e) => notes.push(format!("{name}: {e}")),
+            Err(e) => notes.push(format!("character bundles: {e}")),
         }
     }
     let mut text = String::new();
