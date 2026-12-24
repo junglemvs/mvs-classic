@@ -1467,6 +1467,11 @@ pub fn hit_xy(w: &World, p: &Projectile) -> (Real, Real) {
     if matches!(p.ext, ProjectileExt::Popcorn(_)) {
         return crate::chars::gizmo::popcorn::hit_xy(p);
     }
+    // The fork's own: 'HitBoxForward' (units) moves the hit place along the actor's facing (Joker's box cannon: the
+    // actor sits at the mouth so its blast lands ahead; its touch box goes back on the barrel).
+    if let Some(d) = num(Some(class_p(w, p)), "HitBoxForward").filter(|d| *d != 0.0) {
+        return (p.x + if p.facing < 0.0 { -d } else { d }, p.y);
+    }
     (p.x, p.y)
 }
 
