@@ -12,6 +12,7 @@ pub mod gizmo;
 pub mod harley;
 pub mod iron_giant;
 pub mod jake;
+pub mod jason;
 pub mod lebron;
 pub mod marvin;
 pub mod morty;
@@ -64,6 +65,8 @@ pub enum CharState {
     VelmaPolice(velma::VelmaPoliceState),
     Marvin(marvin::MarvinState),
     Gizmo(gizmo::GizmoState),
+    /// Jason (the `jason` mod package, by Dispat): last, so the other variants keep their places.
+    Jason(jason::JasonState),
 }
 
 /// Every character module's entries, in the character registry's order: the notifies Gizmo and Stripe share (its first
@@ -94,5 +97,6 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
     marvin::register(r)?;
     stripe::register(r)?;
     gizmo::register(r)?;
+    jason::register(r)?;
     Ok(())
 }

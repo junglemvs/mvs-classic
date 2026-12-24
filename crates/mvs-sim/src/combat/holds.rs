@@ -1067,13 +1067,17 @@ pub fn held_mode_tick(w: &mut World, f: FighterId, timer_ended: bool) {
 }
 
 /// The hold classes (`holds({...})`): Buff_HeldByEnemy_C and the children the characters' modules enter.
-const HOLDS: [Name; 6] = [
+const HOLDS: [Name; 9] = [
     name!("Buff_HeldByEnemy_C"),
     name!("Buff_Held_By_C021_C"),
     name!("Buff_HeldByEnemyGarnet_C"),
     name!("Buff_HeldBy_C017_C"),
     name!("Buff_JakEat_C"),
     name!("Buff_EatenByC015_C"),
+    // Jason (the `jason` mod package): his three holds
+    name!("Buff_Jason_Held_C"),
+    name!("Buff_Jason_HeldAxe_C"),
+    name!("Buff_Jason_Bagged_C"),
 ];
 
 /// `isHold`.
