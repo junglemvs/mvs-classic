@@ -141,6 +141,8 @@ pub struct Projectile {
     pub solids: Option<Vec<ProjectileBox>>,
     /// `MAX_LIFE`: the life a kind set past the class data's, `None` the data's.
     pub max_life: Option<Real>,
+    /// (the fork's own) 'SpawnAtDeathChanceOverride' of the spawn notify: the death spawn's chance in place of the class's.
+    pub death_chance: Option<Real>,
     /// `ATTACHED_VEL`: the velocity it had when it was attached.
     pub attached_vel: Option<(Real, Real)>,
     /// `INIT_SPEED`: the spawn's InitialSpeed where a kind changed it.
@@ -342,6 +344,7 @@ impl Projectile {
             no_collision: false,
             solids: None,
             max_life: None,
+            death_chance: None,
             attached_vel: None,
             init_speed: None,
             spawn_scale: None,
@@ -1275,10 +1278,15 @@ pub fn make_projectile(
                 let lo = num(pp, "MinLifetimeClamp").unwrap_or(0.0);
                 lo + (num(pp, "MaxLifetimeClamp").unwrap_or(0.0) - lo) * charge
             } else {
-                num(pp, "MaxLifetime").unwrap_or(0.0)
+                // (the fork's own) 'MaxLifetimeOverride' of the spawn notify: one class, a life per spawn (Joker's
+                // skill-check timers)
+                num(Some(notify), "MaxLifetimeOverride")
+                    .filter(|l| *l > 0.0)
+                    .unwrap_or_else(|| num(pp, "MaxLifetime").unwrap_or(0.0))
             }
         }
     };
+    pr.death_chance = num(Some(notify), "SpawnAtDeathChanceOverride").filter(|c| *c >= 0.0);
     pr.bounce = if truthy(pmv.get("bShouldBounce")) && !truthy(p.get("DestroyOnCollideWithEnvironment")) {
         num(pmo, "Bounciness").unwrap_or(0.6)
     } else {
