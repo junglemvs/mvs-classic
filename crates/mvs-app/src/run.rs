@@ -348,6 +348,8 @@ pub struct MatchLoop {
     lab_bot_behaviors: Vec<u8>,
     /// (the port's own) The slot the Lab's player drives with Switch Character on; 0 their own.
     lab_drives: usize,
+    /// (the port's own) L2 on the Lab player's pad last tick: a new press flips Switch Character.
+    lab_l2: bool,
     fighters: Vec<FighterPose>,
     actors: Vec<ActorPose>,
     /// The frame's ticks' events.
@@ -1351,6 +1353,7 @@ impl MatchLoop {
             bots,
             lab_bot_behaviors,
             lab_drives: 0,
+            lab_l2: false,
             fighters: Vec::new(),
             actors: Vec::new(),
             events: Vec::new(),
@@ -1636,6 +1639,19 @@ impl MatchLoop {
                             d.pad = None;
                         }
                     }
+                }
+                // (the port's own) In the Lab, a press of L2 (Gamepad_LeftTrigger) on the player's pad flips Switch Character;
+                // the trade itself is made at the next tick's start (`sync_lab_switch`). L2 keeps its own action too.
+                if self.lab.is_some() {
+                    const L2: u16 = 1 << 6;
+                    let l2 = sh.devices.device(0).and_then(|d| d.pad.as_ref()).is_some_and(|p| p.buttons & L2 != 0);
+                    if l2
+                        && !self.lab_l2
+                        && let Some(l) = &mut self.lab
+                    {
+                        l.menu.session.switched = !l.menu.session.switched;
+                    }
+                    self.lab_l2 = l2;
                 }
                 // (the port's own 3D feel test's strafe: Q / E, or L3 held with the left stick's up and down)
                 let test_3d = self.world.depth3d.is_some();
