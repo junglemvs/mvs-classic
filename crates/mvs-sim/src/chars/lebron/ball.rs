@@ -488,6 +488,10 @@ fn shot_platform(p: &mut Projectile) {
 /// DestroySpawnedActor(true) @7112. A fighter of the other team (or a minion) passes the gate and stops there with
 /// nothing done: its overlaps are not kept. The gate's Activated part is for the owner alone.
 fn overlap(w: &mut World, id: ProjectileId, vic: FighterId) {
+    // The fork's own: 'NoBallPickUp' (Joker's box cannon, a ball class with a touch box): nobody picks it up.
+    if class_p(w, pr(w, id)).get("NoBallPickUp").is_some_and(crate::registry::props::truthy) {
+        return;
+    }
     // The World's buffer, taken out for the call (a nested call finds it empty and uses its own).
     let mut touched = std::mem::take(&mut w.scratch.touched);
     touched.clear();
