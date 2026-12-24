@@ -561,9 +561,8 @@ pub fn install_char_mods(bundles: &[PathBuf], store_dir: &Path, off: &dyn Fn(&st
                     .ok_or_else(|| format!("{}: missing packs/{kind}.pack", b.display()))?;
                 let p = layer.join(format!("src-{n}-{kind}-{run}.tmp.pack"));
                 tmp_files.push(p.clone());
-                let mut f = std::io::BufWriter::new(
-                    std::fs::File::create(&p).map_err(|e| format!("{}: {e}", p.display()))?,
-                );
+                let mut f =
+                    std::io::BufWriter::new(std::fs::File::create(&p).map_err(|e| format!("{}: {e}", p.display()))?);
                 zip::extract_entry(b, ze.index, MAX_ENTRY_BYTES, &mut f)?;
                 std::io::Write::flush(&mut f).map_err(|e| format!("{}: {e}", p.display()))?;
                 packs.push((kind.clone(), p));
