@@ -1201,6 +1201,15 @@ pub fn make_projectile(
         pr.kb_seq = crate::world::spawning::owner_at_spawn(w, owner.expect("a tether has an owner")).knocked_back_count;
     }
     pr.hit_on = truthy(p.get("HitBoxOn?"));
+    // The fork's own: 'HitBoxOnAfter' (seconds) holds a free (not attached) actor's hit box off that long after its
+    // spawn (Joker's box traps arm a moment after they are put down). It reuses activate_tick, which only an attached
+    // actor sets otherwise (ActivateObject); the normal tick turns the box on at that age.
+    if pr.hit_on && !pr.attached {
+        if let Some(s) = num(pp, "HitBoxOnAfter").filter(|s| *s > 0.0) {
+            pr.hit_on = false;
+            pr.activate_tick = lf(s);
+        }
+    }
     pr.hit_var = pr.hit_on;
     // USphereComponent::GetScaledSphereRadius: the radius x the smallest axis of the world scale.
     let hp = attach_parent(cs, "HurtBox");
@@ -2423,6 +2432,11 @@ pub fn step(
         }
         if p.age == p.hit_gate_tick {
             p.can_turn_on_hit_box = true;
+        }
+        // 'HitBoxOnAfter' (the fork's own, set at the spawn): the held hit box goes on.
+        if p.age == p.activate_tick && !p.attached {
+            p.hit_on = true;
+            p.hit_var = true;
         }
         // Delay(DurationToGravity) then ProjectileGravityScale = 'Projectile Gravity Scale'.
         if p.age == p.grav_tick {
