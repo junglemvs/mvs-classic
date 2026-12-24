@@ -156,4 +156,26 @@ mod tests {
         assert_eq!(names.str(n), "SmallForceFeedbackRumbleEffect");
         assert_eq!(names.get(""), Some(Name::NONE));
     }
+
+    /// Online, a game with the mods off meets the official build, which compares the state's name numbers. A new
+    /// entry here is a string the base game's data must not hold (see `build.rs`), or the two go out of sync.
+    #[test]
+    fn only_strings_the_base_game_lacks_are_numbered_apart() {
+        let own = [
+            "Buff_Arya_FallingFacade_C",
+            "Buff_Arya_QuickDraw_C",
+            "CustomProjectileA_C",
+            "CustomProjectileB_C",
+            "Item_MarcelineNote_C",
+            "MarcelineBard",
+            "MarcelineBardCharge",
+            "Perk_C031_Empress_C",
+            "Perk_C031_WindTunnels_C",
+            "marceline",
+            "vo_c031_eff_hiss",
+        ];
+        assert_eq!(EXTRA, own);
+        // The official 0.4.0's count of literals: one missing moves the number of every name after it.
+        assert_eq!(CODE.len(), 1665);
+    }
 }

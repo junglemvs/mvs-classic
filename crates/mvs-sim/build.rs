@@ -40,7 +40,9 @@ fn main() {
     lits.remove("");
     // The official game's literals keep the places they have there (a Name's number is in the state hash, so a
     // peer on the official build must read the same numbers); this build's own literals follow in EXTRA, numbered
-    // from a high base, so they never move an official one or the names the data brings in.
+    // from a high base, so they never move an official one or the names the data brings in. An own literal must be a
+    // string the base game's data does not hold (the official build numbers those by their place in the table): code
+    // that needs one of the data's strings compares it as text (`Names::str`) or looks it up (`Names::get`).
     let official = std::fs::read_to_string(
         Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir")).join("official_names.txt"),
     )

@@ -1069,7 +1069,7 @@ pub(super) fn press_turn(w: &mut World, f: FighterId, b: Btn, many: bool) -> boo
 
 /// The optional Arya perk selects only the regular, ready dagger throw from the stock attack table.
 fn arya_dagger_cancel(w: &mut World, f: FighterId) -> bool {
-    if w.fighter(f).ch != crate::name!("arya")
+    if w.names.str(w.fighter(f).ch) != "arya"
         || !crate::combat::buffs::has_buff(w, f, crate::name!("Buff_Arya_QuickDraw_C"))
     {
         return false;
