@@ -1204,11 +1204,12 @@ pub fn make_projectile(
     // The fork's own: 'HitBoxOnAfter' (seconds) holds a free (not attached) actor's hit box off that long after its
     // spawn (Joker's box traps arm a moment after they are put down). It reuses activate_tick, which only an attached
     // actor sets otherwise (ActivateObject); the normal tick turns the box on at that age.
-    if pr.hit_on && !pr.attached {
-        if let Some(s) = num(pp, "HitBoxOnAfter").filter(|s| *s > 0.0) {
-            pr.hit_on = false;
-            pr.activate_tick = lf(s);
-        }
+    if pr.hit_on
+        && !pr.attached
+        && let Some(s) = num(pp, "HitBoxOnAfter").filter(|s| *s > 0.0)
+    {
+        pr.hit_on = false;
+        pr.activate_tick = lf(s);
     }
     pr.hit_var = pr.hit_on;
     // USphereComponent::GetScaledSphereRadius: the radius x the smallest axis of the world scale.
