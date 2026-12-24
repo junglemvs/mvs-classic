@@ -78,7 +78,7 @@ use crate::math::ue::size2d;
 use crate::name;
 use crate::names::Name;
 use crate::registry::entries::{ActorHooks, BuffHooks, ProjectileHooks, ProjectileReceiveHit, ReflectHooks};
-use crate::registry::props::{num, obj};
+use crate::registry::props::{flag, num, obj};
 use crate::registry::{ActorEntry, BuffEntry, Condition, Registry, RegistryError};
 use crate::world::World;
 use crate::world::spawned_platform::BlockKind;
@@ -777,9 +777,17 @@ fn follow_search(w: &mut World, id: ProjectileId) {
     let (fx, fy, team) = (w.fighter(f).body.x, actor_y(w, f), w.fighter(f).team.team);
     let mut best = None;
     let mut min = fol(w, id).min_dist;
+    // (the fork's own) TargetFrontOnly on the class: only a pawn ahead of the owner (his facing) is picked. No base game
+    // class has the field (Joker's card, 2026-12-24).
+    let front = flag(class_p(w, pr(w, id)), "TargetFrontOnly").then(|| crate::fighter::facing(w, f));
     for &o in peers(w) {
         let b = w.fighter(o);
         if b.team.team == team || b.life.dead > 0.0 {
+            continue;
+        }
+        if let Some(face) = front
+            && (b.body.x - fx) * face < 0.0
+        {
             continue;
         }
         let d = size2d([b.body.x - fx, actor_y(w, o) - fy]);
