@@ -405,7 +405,7 @@ fn behind_you_begin(w: &mut World, f: FighterId, _n: NotifyRef, _k: i32) {
 /// The drag loop with an empty bag: the montage ends.
 fn bag_loop(w: &mut World, f: FighterId) {
     let Some(m) = &w.fighter(f).montages.montage else { return };
-    let (name, pos) = (w.names.str(m.montage), m.pos);
+    let (name, pos) = (w.names.str(m.montage.name), m.pos);
     if !BAG_MONTAGES.contains(&name) {
         return;
     }
