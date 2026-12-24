@@ -1533,9 +1533,8 @@ pub fn destroy_projectile(w: &mut World, pr: ProjectileId, in_timer_tick: bool) 
         };
         if spawns && truthy(actor_p(w, a), "ActorClassSpawnedAtDeath") {
             // RandomBoolWithWeight(SpawnAtDeathChance)
-            let wt = pm_ref(w, pr)
-                .death_chance
-                .unwrap_or_else(|| num(actor_p(w, a), "SpawnAtDeathChance").unwrap_or(0.0));
+            let wt =
+                pm_ref(w, pr).death_chance.unwrap_or_else(|| num(actor_p(w, a), "SpawnAtDeathChance").unwrap_or(0.0));
             if wt > 0.0 && w.rng.next() <= wt {
                 spawn_at_death(w, pr, in_timer_tick);
             }
