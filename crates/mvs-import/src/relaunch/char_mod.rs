@@ -773,6 +773,8 @@ fn merge_json(cur: &mut J, base: Option<&J>, his: &J) {
                 }
             }
         }
+        // a list of numbers (a pair, a vector) is a value, not a set
+        (c @ J::Arr(_), J::Arr(h)) if h.iter().any(|x| x.num().is_some()) => *c = J::Arr(h.clone()),
         (J::Arr(c), J::Arr(h)) => {
             let b: &[J] = match base {
                 Some(J::Arr(b)) => b,
@@ -797,8 +799,9 @@ fn merge_json(cur: &mut J, base: Option<&J>, his: &J) {
     }
 }
 
-/// JSON with its key order and its integers kept (an entry is written back as the game wrote it).
-#[derive(Clone, Debug, PartialEq)]
+/// JSON with its key order and its integers kept (an entry is written back as the game wrote it). Numbers compare
+/// by value (`157` is `157.0`: the base store writes one, a bundle's tools the other).
+#[derive(Clone, Debug)]
 enum J {
     Null,
     Bool(bool),
@@ -810,7 +813,36 @@ enum J {
     Obj(IndexMap<String, J>),
 }
 
+impl PartialEq for J {
+    #[allow(clippy::float_cmp, reason = "the same number written two ways is equal; no arithmetic in between")]
+    fn eq(&self, o: &J) -> bool {
+        match (self.num(), o.num()) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => match (self, o) {
+                (J::Null, J::Null) => true,
+                (J::Bool(a), J::Bool(b)) => a == b,
+                (J::Str(a), J::Str(b)) => a == b,
+                (J::Arr(a), J::Arr(b)) => a == b,
+                (J::Obj(a), J::Obj(b)) => a == b,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 impl J {
+    /// A number's value.
+    #[allow(clippy::cast_precision_loss, reason = "compared as the game reads them, as f64")]
+    fn num(&self) -> Option<f64> {
+        match self {
+            J::Int(n) => Some(*n as f64),
+            J::UInt(n) => Some(*n as f64),
+            J::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+
     /// A list item's identity: its key / id / slug / name.
     fn id(&self) -> Option<&str> {
         let J::Obj(o) = self else { return None };
