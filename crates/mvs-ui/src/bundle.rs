@@ -552,6 +552,10 @@ pub struct RosterEntry {
     /// The port's name of a ported character.
     #[serde(default)]
     pub fighter: Option<String>,
+    /// An added character's maker (this fork's own roster field, set by a character mod's data): shown as
+    /// "Creator - <name>" after the property on the character's type line. Empty for every base character.
+    #[serde(default)]
+    pub creator: String,
     /// CharacterData Bio (its source string).
     #[serde(default)]
     pub bio: String,

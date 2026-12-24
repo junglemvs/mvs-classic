@@ -728,7 +728,11 @@ impl CharacterTypeInfo {
     }
 
     pub fn set_character(&mut self, cx: &mut Cx<'_>, c: &RosterEntry) {
-        set_text(cx, "propertyLabel", &c.property);
+        if c.creator.is_empty() {
+            set_text(cx, "propertyLabel", &c.property);
+        } else {
+            set_text(cx, "propertyLabel", &format!("{}  |  Creator - {}", c.property, c.creator));
+        }
         set_text(cx, "typeLabel", &c.kind);
         let Some(info) = cx.view.class_info(&c.class).cloned() else { return };
         set_text(cx, "classLabel", &info.display_name);

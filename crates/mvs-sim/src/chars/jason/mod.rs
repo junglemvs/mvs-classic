@@ -42,6 +42,7 @@ use crate::events::NotifyRef;
 use crate::fighter::anim::notify_data;
 use crate::fighter::common::{allies, buff_def, peers};
 use crate::fighter::{FighterId, actor_y, facing, grounded, set_facing};
+use crate::math::{max, min};
 use crate::name;
 use crate::names::Name;
 use crate::registry::entries::Condition;
@@ -159,10 +160,10 @@ fn clamp_now(w: &mut World, f: FighterId, c: Clamp) {
     let ((cx, cy), (mx, my)) = c;
     let b = &mut w.fighter_mut(f).body;
     if cx {
-        b.vx = b.vx.clamp(-mx, mx);
+        b.vx = max(min(b.vx, mx), -mx);
     }
     if cy {
-        b.vy = b.vy.clamp(-my, my);
+        b.vy = max(min(b.vy, my), -my);
     }
 }
 
@@ -265,7 +266,7 @@ fn self_damage_end(w: &mut World, f: FighterId, _n: NotifyRef, _k: i32) {
 
 fn undying_begin(w: &mut World, f: FighterId, _n: NotifyRef, _k: i32) {
     let (taken, full) = jason_of(w, f).map_or((0.0, 0.0), |s| (s.self_taken, s.self_full));
-    let part = if full > 0.0 { (taken / full).clamp(0.0, 1.0) } else { 1.0 };
+    let part = if full > 0.0 { max(min(taken / full, 1.0), 0.0) } else { 1.0 };
     let lo = def_num(w, f, UNDYING, "GrayHealthMin", 10.0);
     let hi = def_num(w, f, UNDYING, "GrayHealthMax", lo);
     let range = def_num(w, f, UNDYING, "AllyRange", 1200.0);
@@ -365,7 +366,7 @@ fn behind_you_begin(w: &mut World, f: FighterId, _n: NotifyRef, _k: i32) {
     let Some((_, o)) = best else { return };
     let r = crate::fighter::cap_radius(w, o) + crate::fighter::cap_radius(w, f) + gap;
     let tx = w.fighter(o).body.x + dir * r;
-    let tx = x + (tx - x).clamp(-travel, travel);
+    let tx = x + max(min(tx - x, travel), -travel);
     let ty = actor_y(w, o);
     crate::fighter::moves::teleport_move(w, f, tx, ty);
     if let Some(s) = jason_mut(w, f) {

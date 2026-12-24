@@ -955,6 +955,8 @@ fn char_put(f: &Fighter, x: &Wx) -> CharRecord {
         CharState::VelmaPolice(s) => CharRecord::VelmaPolice(crate::velma::police_put(s, x)),
         CharState::Marvin(s) => CharRecord::Marvin(crate::marvin::marvin_put(s, x)),
         CharState::Gizmo(s) => CharRecord::Gizmo(crate::gizmo::gizmo_put(s, x)),
+        // Jason (the `jason` mod package): no oracle trace has his state
+        CharState::Jason(_) => CharRecord::None,
     }
 }
 
@@ -1324,6 +1326,7 @@ fn char_load(f: &mut Fighter, r: &CharRecord, l: &mut Lx) {
         (CharState::VelmaPolice(s), CharRecord::VelmaPolice(r)) => crate::velma::police_load(s, r, l),
         (CharState::Marvin(s), CharRecord::Marvin(r)) => crate::marvin::marvin_load(s, r, l),
         (CharState::Gizmo(s), CharRecord::Gizmo(r)) => crate::gizmo::gizmo_load(s, r, l),
+        (CharState::Jason(_), CharRecord::None) => {}
         (_, r) => l.miss(format_args!("{r:?} for the World's character state")),
     }
 }
