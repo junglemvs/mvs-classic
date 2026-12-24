@@ -28,8 +28,14 @@
 //! - JasonBagHoldingCondition: he holds a fighter in the sleeping bag.
 //! - AnimNotify_JasonBehindYou: with the Monstrous Sidestep perk (Buff_Jason_MonstrousSidestep_C {Reach, Height,
 //!   MaxTravel, Gap}) the mist step ends behind the nearest enemy ahead of him, facing them.
-// Deviation: Resurrectionist (Buff_Jason_Resurrectionist_C) and the thrown sleeping bag's flight hits (Bagged's
-// FlightHit, BagFlightRadius) are not written yet; Buff_Jason_Body_C is given by nothing in the data.
+//! - The sleeping bag's drag loop (Ground_Special_D / SB_Swing's Drag section loops on itself) ends once he holds
+//!   no one in the bag.
+//! - A thrown bag (SB_Throw's releasing JasonHeldHit on a Bagged fighter): for 1 s while the thrown fighter is in
+//!   hitstun, each other enemy within BagFlightRadius of it takes Bagged's FlightHit, once.
+//! - Resurrectionist (Buff_Jason_Resurrectionist_C, the perk): the first time Jason or an ally would be rung out, he
+//!   or she is pulled to the stage's centre instead (ResurrectionistActivated PullTime) and given
+//!   Buff_Jason_ResurrectionistActivated_C (4 s); at its end, the ring-out (`world::blast::check_blast`).
+// Deviation: Buff_Jason_Body_C is given by nothing in the data.
 
 use crate::Real;
 use crate::State;
@@ -58,6 +64,12 @@ const RAGE: Name = name!("Buff_Jason_UndyingRage_C");
 const ALLY: Name = name!("Buff_Jason_UndyingAlly_C");
 const SIDESTEP: Name = name!("Buff_Jason_MonstrousSidestep_C");
 const BAGGED: Name = name!("Buff_Jason_Bagged_C");
+const RESURRECT: Name = name!("Buff_Jason_Resurrectionist_C");
+const RESURRECTED: Name = name!("Buff_Jason_ResurrectionistActivated_C");
+/// The bag's drag loop and its montages.
+const BAG_MONTAGES: [&str; 2] = ["Mvs_Jason_Ground_Special_D_Montage", "Mvs_Jason_Ground_Special_SB_Swing_Montage"];
+/// A thrown bag's flight, in frames.
+const BAG_FLIGHT: i32 = 60;
 /// The gray health packs' kinds (Comp_Armor TempHealthType).
 const GRAY: Name = name!("JasonUndying");
 const GRAY_ALLY: Name = name!("JasonUndyingAlly");
@@ -86,6 +98,13 @@ pub struct JasonState {
     pub self_full: Real,
     /// JasonLandSlash while on: the montage.
     pub land_slash: Option<Name>,
+    /// A thrown bag: the fighter in it, the frames left, who it already hit.
+    pub bag_flight: Option<FighterId>,
+    pub bag_flight_left: i32,
+    pub bag_hit: Vec<FighterId>,
+    /// Resurrectionist: used, and the fighter saved (rung out at its buff's end).
+    pub resurrect_used: bool,
+    pub resurrected: Option<FighterId>,
 }
 
 fn new_state(_w: &World, _f: FighterId) -> CharState {
@@ -324,6 +343,11 @@ fn held_hit(w: &mut World, f: FighterId, n: NotifyRef) {
     let victims = w.fighter(f).holds.hold_victims.clone();
     for vic in victims {
         if release {
+            if buff_of(w, vic, BAGGED).is_some()
+                && let Some(s) = jason_mut(w, f)
+            {
+                (s.bag_flight, s.bag_flight_left, s.bag_hit) = (Some(vic), BAG_FLIGHT, vec![vic]);
+            }
             end_hold_buff(w, vic);
         }
         w.fighter_mut(f).holds.hold_hits.push(HoldHit { vic, p: hit.clone() });
@@ -376,6 +400,98 @@ fn behind_you_begin(w: &mut World, f: FighterId, _n: NotifyRef, _k: i32) {
     set_facing(w, f, -dir);
 }
 
+// ---- the bag
+
+/// The drag loop with an empty bag: the montage ends.
+fn bag_loop(w: &mut World, f: FighterId) {
+    let Some(m) = &w.fighter(f).montages.montage else { return };
+    let (name, pos) = (w.names.str(m.montage), m.pos);
+    if !BAG_MONTAGES.contains(&name) {
+        return;
+    }
+    let drag = crate::fighter::common::data_of(w, f)
+        .fighter
+        .montages
+        .get(name)
+        .and_then(|d| d.sections.iter().find(|x| x.name == "Drag").map(|x| x.t));
+    if drag.is_some_and(|t| pos >= t) && !bag_holding(w, f) {
+        crate::fighter::anim::stop_montage(w, f, Some(0.2), None);
+    }
+}
+
+fn bag_flight(w: &mut World, f: FighterId) {
+    let Some(s) = jason_mut(w, f) else { return };
+    let Some(vic) = s.bag_flight else { return };
+    s.bag_flight_left -= 1;
+    if s.bag_flight_left < 0 || !crate::fighter::in_hitstun(w, vic) || w.fighter(vic).life.dead > 0.0 {
+        if let Some(s) = jason_mut(w, f) {
+            (s.bag_flight, s.bag_hit) = (None, Vec::new());
+        }
+        return;
+    }
+    let def = buff_def(w, ActorRef::Fighter(f), BAGGED);
+    let Some(hit) = def.and_then(|d| obj(d, "FlightHit")).cloned() else { return };
+    let radius = def_num(w, f, BAGGED, "BagFlightRadius", 157.5);
+    let (x, y) = (w.fighter(vic).body.x, actor_y(w, vic));
+    let team = w.fighter(f).team.team;
+    let hit_already = jason_of(w, f).map(|s| s.bag_hit.clone()).unwrap_or_default();
+    let near: Vec<FighterId> = peers(w)
+        .iter()
+        .copied()
+        .filter(|&o| {
+            let fo = w.fighter(o);
+            let r = radius + crate::fighter::cap_radius(w, o);
+            let (dx, dy) = (fo.body.x - x, actor_y(w, o) - y);
+            let foe = o != f && fo.team.team != team && fo.life.dead <= 0.0;
+            foe && !hit_already.contains(&o) && dx * dx + dy * dy <= r * r
+        })
+        .collect();
+    for o in near {
+        w.fighter_mut(f).holds.hold_hits.push(HoldHit { vic: o, p: hit.clone() });
+        if let Some(s) = jason_mut(w, f) {
+            s.bag_hit.push(o);
+        }
+    }
+}
+
+// ---- Resurrectionist
+
+/// `world::blast::check_blast`, at a ring-out of fighter `v`: true when a Jason of its team (it too) with the perk
+/// and his save unused takes it instead (the pull to the stage's centre).
+pub fn resurrect(w: &mut World, v: FighterId) -> bool {
+    let team = w.fighter(v).team.team;
+    let saver = peers(w).iter().copied().find(|&j| {
+        let unused = jason_of(w, j).is_some_and(|s| !s.resurrect_used);
+        w.fighter(j).team.team == team && unused && buff_of(w, j, RESURRECT).is_some()
+    });
+    let Some(j) = saver else { return false };
+    if let Some(s) = jason_mut(w, j) {
+        (s.resurrect_used, s.resurrected) = (true, Some(v));
+    }
+    let [_, cy, cz] = w.fixed.stage_center.loc;
+    let t = def_num(w, j, RESURRECTED, "PullTime", 0.6);
+    let fv = w.fighter_mut(v);
+    (fv.body.vx, fv.body.vy) = (0.0, 0.0);
+    (fv.hit.hitstun, fv.hit.hitpause, fv.hit.launch) = (0.0, 0.0, None);
+    crate::combat::holds::pull_start(w, v, -cy, cz, t, RESURRECTED, -1);
+    give(w, v, RESURRECTED, j);
+    true
+}
+
+/// The saved fighter's 4 s are over (its buff ended): the ring-out.
+fn resurrect_tick(w: &mut World, f: FighterId) {
+    let Some(v) = jason_of(w, f).and_then(|s| s.resurrected) else { return };
+    if w.fighter(v).moves.pull.is_some() || buff_of(w, v, RESURRECTED).is_some() {
+        return;
+    }
+    if let Some(s) = jason_mut(w, f) {
+        s.resurrected = None;
+    }
+    if w.fighter(v).life.dead <= 0.0 {
+        crate::world::blast::force_ring_out(w, v);
+    }
+}
+
 // ---- the frame
 
 fn tick(w: &mut World, f: FighterId) {
@@ -414,6 +530,9 @@ fn tick(w: &mut World, f: FighterId) {
         crate::fighter::anim::start_montage(w, f, m, &mvs_anim::montage::PROXY_NONE, None);
         w.fighter_mut(f).charge.begin_attack = false;
     }
+    bag_loop(w, f);
+    bag_flight(w, f);
+    resurrect_tick(w, f);
     // The Undying buff lasts while its gray health does; its gray health goes with it.
     let undying = buff_of(w, f, UNDYING).is_some();
     let gray = gray_left(w, f, GRAY);

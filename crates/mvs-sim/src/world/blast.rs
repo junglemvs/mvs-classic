@@ -345,8 +345,17 @@ pub fn check_blast(w: &mut World, f: FighterId) {
         out = true;
     }
     if out && !w.fighter(f).life.cant_die {
+        // Jason's Resurrectionist perk (`chars::jason`) may take the ring-out instead.
+        if crate::chars::jason::resurrect(w, f) {
+            return;
+        }
         ring_out(w, f);
     }
+}
+
+/// A ring-out with no blast-box test: Jason's Resurrectionist at the end of its saved fighter's time.
+pub(crate) fn force_ring_out(w: &mut World, f: FighterId) {
+    ring_out(w, f);
 }
 
 /// HandlePlayerKnockout past its gates (`checkBlast`'s `out`).
