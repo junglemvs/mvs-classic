@@ -791,6 +791,17 @@ fn merge_json(cur: &mut J, base: Option<&J>, his: &J) {
                     c[j] = item.clone();
                     continue;
                 }
+                // an item `his` changed in place (the base's item at its place is gone from `his`): merged into
+                // that item in `cur`, not added beside it (a HUD widget's child, edited by one bundle, kept twice
+                // when another bundle is merged with it)
+                if let Some(bi) = b.get(i)
+                    && !h.contains(bi)
+                    && let Some(j) =
+                        c.iter().position(|x| x == bi).or((c.len() == b.len() && h.len() == b.len()).then_some(i))
+                {
+                    merge_json(&mut c[j], Some(bi), item);
+                    continue;
+                }
                 let at = i.checked_sub(1).and_then(|p| c.iter().position(|x| *x == h[p])).map_or(c.len(), |p| p + 1);
                 c.insert(at, item.clone());
             }
@@ -1317,5 +1328,30 @@ mod tests {
         assert_eq!(loaded.fighter.pawn.get("Weight").and_then(Value::as_f64), Some(48.0));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_list_item_one_bundle_changed_is_not_kept_twice() {
+        let j = |s: &str| -> J { serde_json::from_str(s).expect("json") };
+        let base = j(r#"{"w":{"root":{"c":[{"n":"Row","c":[{"n":"A"}]}]}},"p":{"x":"1"}}"#);
+        // one bundle edits the row's children, the other adds a portrait
+        let joker = j(r#"{"w":{"root":{"c":[{"n":"Row","c":[{"n":"A"},{"n":"B"}]}]}},"p":{"x":"1"}}"#);
+        let jason = j(r#"{"w":{"root":{"c":[{"n":"Row","c":[{"n":"A"}]}]}},"p":{"x":"1","jason":"2"}}"#);
+        for order in [[&jason, &joker], [&joker, &jason]] {
+            let mut cur = base.clone();
+            for his in order {
+                merge_json(&mut cur, Some(&base), his);
+            }
+            assert_eq!(
+                cur,
+                j(r#"{"w":{"root":{"c":[{"n":"Row","c":[{"n":"A"},{"n":"B"}]}]}},"p":{"x":"1","jason":"2"}}"#)
+            );
+        }
+        // two bundles editing the same item: both edits land in the one item
+        let other = j(r#"{"w":{"root":{"c":[{"n":"Row","c":[{"n":"A"}],"s":1}]}},"p":{"x":"1"}}"#);
+        let mut cur = base.clone();
+        merge_json(&mut cur, Some(&base), &joker);
+        merge_json(&mut cur, Some(&base), &other);
+        assert_eq!(cur, j(r#"{"w":{"root":{"c":[{"n":"Row","c":[{"n":"A"},{"n":"B"}],"s":1}]}},"p":{"x":"1"}}"#));
     }
 }
