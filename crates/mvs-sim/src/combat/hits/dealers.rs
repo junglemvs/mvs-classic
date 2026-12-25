@@ -530,11 +530,11 @@ pub(super) fn spawned_hit(
     let charged = if pr.charged { pdmg * held.map_or(1.0, |c| c.dmg) } else { pdmg };
     let phs = p.hit_stun_mult.unwrap_or(1.0);
     let ar = if shielded || failed {
-        crate::combat::defense::CalculateArmorOut { damage: 0.0, kb: 0.0, hs: 0.0 }
+        crate::combat::defense::CalculateArmorOut { damage: 0.0, kb: 0.0, hs: 0.0, rage: false }
     } else if no_armor || ff {
         // (and a team mate's hit under the Friendly Fire rule: CalculateArmor @237-428 passes through for the
         // DamageDealer's TeamIndex, the actor's, its owner's team)
-        crate::combat::defense::CalculateArmorOut { damage: charged, kb: hd.bkb, hs: phs }
+        crate::combat::defense::CalculateArmorOut { damage: charged, kb: hd.bkb, hs: phs, rage: false }
     } else {
         crate::combat::defense::calculate_armor(
             w,

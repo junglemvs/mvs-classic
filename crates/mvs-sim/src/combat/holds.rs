@@ -934,7 +934,7 @@ pub fn hold_end(w: &mut World, vic: FighterId, release: bool) {
     clear_gravity_override(w, vic); // @9482, attached or not
     h.attached = false;
     if release && !matches!(h.own, HoldOwn::MarcelineBite { .. }) {
-        release_check(w, vic, h.by);
+        release_check(w, vic, h.by, h.cls);
     }
     apply_stun_buffs(w, vic, None, true); // the entry is ended already (frames 0): not a stun pick
     if let Some(e) = hold_kind(h.cls).and_then(|k| k.end) {
