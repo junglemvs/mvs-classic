@@ -867,7 +867,7 @@ fn run(a: Args) -> mvs_app::Result<()> {
     } else if let Some(t) = a.results_test {
         let fighters = a.fighters.clone().unwrap_or_else(|| vec!["shaggy".to_owned()]);
         Go::Results(Box::new(mvs_app::results::ResultsStart {
-            eog: t.end_of_game(&fighters),
+            eog: t.end_of_game_with_skins(&fighters, a.skins.as_deref().unwrap_or_default()),
             then: mvs_app::app::MatchEnd::Home,
             shot: a.run.first.results_shot,
             out: a.run.first.out.clone(),

@@ -95,7 +95,16 @@ impl ResultsTest {
 
     /// The made-up match's end.
     pub fn end_of_game(&self, fighters: &[String]) -> EndOfGame {
+        self.end_of_game_with_skins(fighters, &[])
+    }
+
+    /// (the fork's own) The made-up match's end, its players' skins `--skins`' (player by player, the last for the
+    /// rest; "-" the default skin).
+    pub fn end_of_game_with_skins(&self, fighters: &[String], skins: &[String]) -> EndOfGame {
         let fighter = |i: usize| fighters.get(i.min(fighters.len().saturating_sub(1))).cloned().unwrap_or_default();
+        let skin = |i: usize| {
+            skins.get(i.min(skins.len().saturating_sub(1))).filter(|s| s.as_str() != "-").cloned().unwrap_or_default()
+        };
         let duel = self.players == 2 && !self.ffa;
         let players: Vec<PodiumEntry> = (0..self.players)
             .map(|i| {
@@ -159,6 +168,7 @@ impl ResultsTest {
         let info = (0..self.players)
             .map(|i| EogPlayer {
                 character: fighter(i),
+                skin: skin(i),
                 bot: i != 0 && !self.humans.contains(&i),
                 ..EogPlayer::default()
             })
@@ -270,6 +280,10 @@ mod tests {
         let eog = ResultsTest::parse("teams:8/4@3,1+2").unwrap().end_of_game(&["shaggy".into()]);
         assert_eq!(eog.teams_out, vec![-1, 900, 900, 600]);
         let eog = ResultsTest::parse("ffa:5#2").unwrap().end_of_game(&["shaggy".into()]);
+        let skinned = ResultsTest::parse("ffa:3")
+            .unwrap()
+            .end_of_game_with_skins(&["shaggy".into()], &["C002_S09".into(), "-".into()]);
+        assert_eq!(skinned.info.iter().map(|p| p.skin.as_str()).collect::<Vec<_>>(), ["C002_S09", "", ""]);
         assert_eq!(eog.info.iter().map(|p| p.bot).collect::<Vec<_>>(), [false, true, false, true, true]);
     }
 }
