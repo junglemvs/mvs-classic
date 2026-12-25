@@ -566,9 +566,24 @@ impl PodiumLevel {
     /// The camera on CameraTarget_Start, the
     /// fade black, the glow shell's data. The planes are placed per frame.
     pub fn new(_gpu: &Gpu, assets: &Assets, entry: MenuSceneEntry) -> Result<PodiumLevel> {
-        let SceneData::Podium(data) = entry.data else {
+        let SceneData::Podium(mut data) = entry.data else {
             return Err(format_error(&entry.name, "not the Map_PodiumStage_New entry".into()));
         };
+        // (the fork's own) skin mods' podium rows
+        for skin in assets.store().skin_mods() {
+            for (key, variants) in &skin.fighters {
+                let Some(f) = data.fighters.get_mut(key) else { continue };
+                for v in variants {
+                    let Some(row) = &v.podium else { continue };
+                    match serde_json::from_value::<PodiumFighter>(row.clone()) {
+                        Ok(row) => {
+                            f.skins.get_or_insert_with(Default::default).entry(v.name.clone()).or_insert(row);
+                        }
+                        Err(e) => warn_once(format!("podium: skin mod row {key} {}: {e}", v.name)),
+                    }
+                }
+            }
+        }
         for (name, f) in &data.fighters {
             if f.default.mesh_yaw != -90.0 {
                 return Err(format_error(&entry.name, format!("preview mesh yaw {} ({name})", f.default.mesh_yaw)));

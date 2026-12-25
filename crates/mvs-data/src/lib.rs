@@ -341,6 +341,9 @@ pub fn raw_char_data(store: &mvs_store::Store, key: &str) -> Result<Arc<CharData
             let Ok(montage) = serde_json::from_value(montage.clone()) else { continue };
             char.fighter.montages.entry(name.clone()).or_insert(montage);
         }
+        for (name, clip) in &pack.clips {
+            char.fighter.paths.clips.entry(name.clone()).or_insert_with(|| clip.clone());
+        }
         for (name, entry) in &pack.table {
             let Ok(entry) = serde_json::from_value::<fighter::TauntEntry>(entry.clone()) else { continue };
             char.fighter.taunt_table.get_or_insert_with(IndexMap::new).entry(name.clone()).or_insert(entry);

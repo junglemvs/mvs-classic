@@ -116,7 +116,7 @@ pub const SHIPPED_DIR: &str = "mods";
 /// file's size and modified time.
 const SHIPPED_STAMPS: &str = "mvschar-shipped.txt";
 
-/// Copies each `.mvschar` the release ships beside this exe into the store's mods folder when it changed in the
+/// Copies each `.mvschar` (and single-file `.mvsskins`) the release ships beside this exe into the store's mods folder when it changed in the
 /// release since its last copy, or is missing there. Run before [`install_dropped`].
 pub fn copy_shipped(store_dir: &Path) -> Vec<String> {
     let Some(from) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join(SHIPPED_DIR))) else {
@@ -132,7 +132,12 @@ fn copy_shipped_from(from: &Path, to: &Path) -> Vec<String> {
     let mut bundles: Vec<PathBuf> = read
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mvschar")))
+        // (the fork's own) single-file skin mods too: the store reads them from the mods folder as they lie
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("mvschar") || x.eq_ignore_ascii_case("mvsskins"))
+        })
         .collect();
     if bundles.is_empty() || std::path::absolute(from).ok() == std::path::absolute(to).ok() {
         return Vec::new();
@@ -299,6 +304,10 @@ mod tests {
         assert_eq!(copy_shipped_from(&from, &to).len(), 1);
         assert_eq!(std::fs::read(to.join("joker.mvschar")).expect("read"), b"two, longer");
         assert!(!to.join("joker.mvschar.part").exists());
+        // a single-file skin mod is shipped the same way
+        std::fs::write(from.join("FoxyShaggy.mvsskins"), b"skin").expect("write");
+        assert_eq!(copy_shipped_from(&from, &to), vec!["copied FoxyShaggy.mvsskins from the game's folder".to_owned()]);
+        assert_eq!(std::fs::read(to.join("FoxyShaggy.mvsskins")).expect("read"), b"skin");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

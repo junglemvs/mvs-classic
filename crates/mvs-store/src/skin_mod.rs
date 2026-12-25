@@ -23,6 +23,11 @@ pub struct SkinVariant {
     pub meshes: Value,
     pub slots: Value,
     pub menu: Value,
+    /// (the fork's own) The skin's podium row (a `PodiumFighter`: placements, Victory / Defeat montages), added to
+    /// the Podium's rows of the fighter under the skin's name: the Podium entry is the base's and a mod's
+    /// menuscene pack lies under it.
+    #[serde(default)]
+    pub podium: Option<Value>,
 }
 
 /// A fighter's added taunts: montages and taunt table entries for the gamedata, rows for the menu's catalogue.
@@ -31,6 +36,10 @@ pub struct TauntPack {
     pub montages: IndexMap<String, Value>,
     pub table: IndexMap<String, Value>,
     pub menu: Vec<Value>,
+    /// (the fork's own) Clips added to the fighter's clip list (name: object path in the mod's animation pack): a
+    /// skin's own lobby, victory or defeat clips (the game loads clips only from that list).
+    #[serde(default)]
+    pub clips: IndexMap<String, String>,
 }
 
 /// An added announcer: its pack for the gamedata, its row for the menu's catalogue, its events for the InitBank.
