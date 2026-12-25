@@ -591,7 +591,7 @@ struct EosBytes {
     credentials: Vec<u8>,
 }
 
-/// The `.mvschar` bundles in `dir`, by name, each name one the guard takes for a shipped bundle.
+/// The `.mvschar` bundles (and single-file `.mvsskins`) in `dir`, by name, each name one the guard takes for a shipped bundle.
 fn shipped_mods(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let read_dir = std::fs::read_dir(dir).map_err(|e| format!("dist: --mods {}: {e}", dir.display()))?;
     let mut out = Vec::new();
