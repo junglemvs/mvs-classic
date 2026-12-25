@@ -902,7 +902,7 @@ pub fn apply_level_hit(
     let pre = combo_decay_pre(w, None, vic, &dh, bdmg, false, true);
     let taken = crate::combat::defense::absorb_temp_health(w, vic, pre.dmg);
     let post = taken + w.fighter(vic).stats.damage;
-    let (k, _) = knock_pair(&hp, post, t.hit_pause);
+    let (mut k, _) = knock_pair(&hp, post, t.hit_pause);
     let fr = combo_decay_frames(&pre, k.hitstun);
     let (nx, ny) = fh::knockback_dir(dir.x, dir.y);
     let mut vx = nx * k.speed;

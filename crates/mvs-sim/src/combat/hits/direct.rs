@@ -483,7 +483,7 @@ pub fn apply_hit_behind_entry(
     // Comp_Armor CalculateTempHealthDamage: the victim's temp health packs take their share first.
     let taken = crate::combat::defense::absorb_temp_health(w, vic, pre.dmg);
     let post = taken + w.fighter(vic).stats.damage; // CurrentDamage after ApplyDamage, a float32
-    let (mut k, kd) = knock_pair(&hp, post, t.hit_pause);
+    let (mut k, mut kd) = knock_pair(&hp, post, t.hit_pause);
     let V2 { x: mut dx, y: mut dy } = taken_dir(&t, d0);
     // Calculate Knock Back with VacuumInfo.UseVacuumKnockBack: the vacuum velocity replaces the hit's direction, and
     // after the multipliers and the tier the distance (hitstun) and the launch are lerped toward the vacuum.

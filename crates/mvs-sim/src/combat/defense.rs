@@ -866,8 +866,6 @@ pub struct CalculateArmorOut {
     pub hs: Real,
     /// (the fork's own) Jason's rage armor absorbed the hit: it gives no hit pause when it lands on the light path.
     pub rage: bool,
-    /// (the fork's own) Jason's rage armor absorbed the hit: it gives no hit pause when it lands on the light path.
-    pub rage: bool,
 }
 
 #[cfg(test)]
