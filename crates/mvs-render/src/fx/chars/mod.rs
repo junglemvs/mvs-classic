@@ -37,6 +37,7 @@ pub(super) mod gizmo;
 pub(super) mod harley;
 pub(super) mod iron_giant;
 pub(super) mod jake;
+pub(super) mod jason;
 pub(super) mod lebron;
 pub(super) mod marvin;
 pub(super) mod morty;
@@ -160,6 +161,7 @@ modules! {
     Marvin(marvin::Marvin),
     Stripe(stripe::Stripe),
     Gizmo(gizmo::Gizmo),
+    Jason(jason::Jason),
     Shockwave(shockwave::Shockwave),
     Barrier(barrier::Barrier),
     Disguise(disguise::Disguise),

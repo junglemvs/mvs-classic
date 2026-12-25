@@ -2155,11 +2155,13 @@ pub enum CharRecord {
     VelmaPolice(VelmaPoliceRecord),
     Marvin(MarvinRecord),
     Gizmo(GizmoRecord),
+    /// Fork-only (a custom fighter).
+    Jason(JasonRecord),
 }
 
 impl CharRecord {
     /// The variants by their tag byte, the names the schema and the oracle writer use.
-    pub const VARIANTS: [&'static str; 25] = [
+    pub const VARIANTS: [&'static str; 26] = [
         "none",
         "shaggy",
         "batman",
@@ -2185,6 +2187,7 @@ impl CharRecord {
         "velmapolice",
         "marvin",
         "gizmo",
+        "jason",
     ];
 }
 
@@ -2279,6 +2282,73 @@ char_record_field! {
     VelmaPolice = 22, "<velmapolice>", VelmaPoliceRecord;
     Marvin = 23, "<marvin>", MarvinRecord;
     Gizmo = 24, "<gizmo>", GizmoRecord;
+    Jason = 25, "<jason>", JasonRecord;
+}
+
+record! {
+    /// Jason's own state (`JasonState`; a fork-only fighter).
+    pub struct JasonRecord {
+        /// `.undying_charge`
+        pub undying_charge: f64,
+        /// `.rage_ready`
+        pub rage_ready: bool,
+        /// `.rage_attack`
+        pub rage_attack: bool,
+        /// `.resurrectionist`
+        pub resurrectionist: bool,
+        /// `.resurrect_used`
+        pub resurrect_used: bool,
+        /// `.bagging`
+        pub bagging: bool,
+        /// `.land_slash`
+        pub land_slash: String,
+        /// `.walk`
+        pub walk: f64,
+        /// `.walk_from`
+        pub walk_from: f64,
+        /// `.walk_t`
+        pub walk_t: f64,
+        /// `.walk_stop`
+        pub walk_stop: bool,
+        /// `.gravity`
+        pub gravity: f64,
+        /// `.gravity_falling`
+        pub gravity_falling: bool,
+        /// `.gravity_sink`
+        pub gravity_sink: f64,
+        /// `.gravity_still`
+        pub gravity_still: bool,
+        /// `.gravity_window`
+        pub gravity_window: f64,
+        /// `.self_damage`
+        pub self_damage: f64,
+        /// `.bag_thrown` (the carried fighter's id, -1 none)
+        pub bag_thrown: f64,
+        /// `.bag_age`
+        pub bag_age: f64,
+        /// `.bag_total`
+        pub bag_total: f64,
+        /// `.bag_hits`
+        pub bag_hits: f64,
+        /// `.bag_air`
+        pub bag_air: bool,
+        /// `.bag_bounce`
+        pub bag_bounce: f64,
+        /// `.drag_face`
+        pub drag_face: f64,
+        /// `.slot_mix.slot_mix`
+        pub slot_mix: Vec<SlotPoseRecord>,
+        /// `.slot_mix.slot_blend`
+        pub slot_blend: SlotBlendRecord,
+        /// `.clamp`
+        pub clamp: bool,
+        /// `.clamp_x`
+        pub clamp_x: f64,
+        /// `.clamp_y`
+        pub clamp_y: f64,
+        /// `.no_hit_pause`
+        pub no_hit_pause: bool,
+    }
 }
 
 record! {

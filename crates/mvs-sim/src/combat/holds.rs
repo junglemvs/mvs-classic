@@ -864,6 +864,11 @@ fn pull_end(w: &mut World, f: FighterId, end: Name, by: i32) {
         crate::chars::creature::tether::pull_end(w, f, by);
         return;
     }
+    // (the fork's Jason: a Resurrectionist save's pull)
+    if end == crate::chars::jason::perks::RESURRECTED {
+        crate::chars::jason::perks::pull_end(w, f);
+        return;
+    }
     if w.names.get(RESCUE) != Some(end) {
         return;
     }
@@ -954,12 +959,14 @@ const TOUCH: f64 = 1e-3;
 // PhysX's convex queries). A capsule at its own sweep's hit
 // location is taken not to overlap the body it stopped at; a line trace that starts inside the block is taken as a
 // hit. Not tested: a third fighter's FullBody sphere while its Hitframe is on and a C019_MortarAim's Hurtbox.
-fn release_check(w: &mut World, vic: FighterId, by: FighterId) {
+fn release_check(w: &mut World, vic: FighterId, by: FighterId, cls: BuffClass) {
     let k = w.fighter(vic).body.size_scale;
     let half = capsule_half(w, vic) / k;
     let r = def_of(w, w.fighter(vic).ch).inner_cap_radius * f64::from(k);
     let (ax, ay) = (w.fighter(by).body.x, actor_y(w, by));
     let (vx, vy) = (w.fighter(vic).body.x, actor_y(w, vic));
+    // the fork's Jason's axe: a victim taller than he is starts the sweep clear of the floor too
+    let ay = crate::chars::jason::grabs::axe_floor(w, cls, by, vic).map_or(ay, |y| max(ay, y));
     let gs = floor_list(w, vic);
     let mut polys = Vec::new();
     crate::fighter::traces::solids::fighter_polys(w, vic, &mut polys);
@@ -1067,22 +1074,19 @@ pub fn held_mode_tick(w: &mut World, f: FighterId, timer_ended: bool) {
 }
 
 /// The hold classes (`holds({...})`): Buff_HeldByEnemy_C and the children the characters' modules enter.
-const HOLDS: [Name; 9] = [
+const HOLDS: [Name; 6] = [
     name!("Buff_HeldByEnemy_C"),
     name!("Buff_Held_By_C021_C"),
     name!("Buff_HeldByEnemyGarnet_C"),
     name!("Buff_HeldBy_C017_C"),
     name!("Buff_JakEat_C"),
     name!("Buff_EatenByC015_C"),
-    // Jason (the `jason` mod package): his three holds
-    name!("Buff_Jason_Held_C"),
-    name!("Buff_Jason_HeldAxe_C"),
-    name!("Buff_Jason_Bagged_C"),
 ];
 
 /// `isHold`.
 pub fn is_hold(cls: Name) -> bool {
-    HOLDS.contains(&cls)
+    // (the fork's Jason's grab holds are named in his own module, so their names stay out of the beta's ids)
+    HOLDS.contains(&cls) || crate::chars::jason::grabs::HOLDS.contains(&cls)
 }
 
 /// Buff_HeldByEnemy ReceiveBeginPlay (ubergraph 9592 -> 7729 -> 4542): InstigatorRef = GetInstigator as BaseFighter
@@ -1310,6 +1314,8 @@ fn hold_snap(w: &mut World, vic: FighterId) {
     // and sim x is -UE Y, so a positive AttachOffset.Y is on the holder's facing side either way: +Y * facing in x.
     let nx = mesh_wx(w, by) + px * facing + oy * facing;
     let mut ny = mesh_wy(w, by) + crate::math::narrow(py) + oz;
+    // the fork's Jason's axe, buried in the floor by its slam: its victim stays on the floor
+    ny = crate::chars::jason::grabs::axe_floor(w, cls, by, vic).map_or(ny, |y| max(ny, y));
     let mut nx = nx;
     if let Some(h) = &w.fighter(vic).holds.hold
         && let HoldOwn::MarcelineAirGrab { since, x, y, .. } = h.own

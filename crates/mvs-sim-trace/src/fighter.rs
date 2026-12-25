@@ -10,8 +10,8 @@ use mvs_sim::fighter::body::PlatformRef;
 use mvs_sim::fighter::tick::OnTurn;
 use mvs_sim::names::Name;
 use mvs_trace::{
-    AryaRecord, BatmanRecord, BlackAdamRecord, CharRecord, FighterRecord, HarleyRecord, KickMixRecord, LebronRecord,
-    LightningDirRecord, LightningRecord, LightningTargetRecord, MortyRecord, ReindogRecord, ShaggyRecord,
+    AryaRecord, BatmanRecord, BlackAdamRecord, CharRecord, FighterRecord, HarleyRecord, JasonRecord, KickMixRecord,
+    LebronRecord, LightningDirRecord, LightningRecord, LightningTargetRecord, MortyRecord, ReindogRecord, ShaggyRecord,
     SlotBlendRecord, SlotPlayersRecord, SlotPoseRecord, SupermanRecord, Value, WonderWomanRecord,
 };
 
@@ -955,8 +955,23 @@ fn char_put(f: &Fighter, x: &Wx) -> CharRecord {
         CharState::VelmaPolice(s) => CharRecord::VelmaPolice(crate::velma::police_put(s, x)),
         CharState::Marvin(s) => CharRecord::Marvin(crate::marvin::marvin_put(s, x)),
         CharState::Gizmo(s) => CharRecord::Gizmo(crate::gizmo::gizmo_put(s, x)),
-        // Jason (the `jason` mod package): no oracle trace has his state
-        CharState::Jason(_) => CharRecord::None,
+        CharState::Jason(s) => {
+            let mut r = JasonRecord {
+                slot_mix: slot_mix_put(&s.slot_mix.slot_mix, x),
+                slot_blend: slot_blend_put(s.slot_mix.slot_blend.as_ref(), x),
+                ..JasonRecord::default()
+            };
+            rec_rows!(put s, x, r;
+                undying_charge: undying_charge, rage_ready: rage_ready, rage_attack: rage_attack,
+                resurrectionist: resurrectionist, resurrect_used: resurrect_used, bagging: bagging,
+                land_slash: land_slash, walk: walk, walk_from: walk_from, walk_t: walk_t, walk_stop: walk_stop,
+                gravity: gravity, gravity_falling: gravity_falling, gravity_sink: gravity_sink,
+                gravity_still: gravity_still, gravity_window: gravity_window, self_damage: self_damage,
+                bag_thrown: bag_thrown, bag_age: bag_age, bag_total: bag_total, bag_hits: bag_hits,
+                bag_air: bag_air, bag_bounce: bag_bounce, drag_face: drag_face, clamp: clamp, clamp_x: clamp_x, clamp_y: clamp_y, no_hit_pause: no_hit_pause,
+            );
+            CharRecord::Jason(r)
+        }
     }
 }
 
@@ -1184,6 +1199,9 @@ fn char_load(f: &mut Fighter, r: &CharRecord, l: &mut Lx) {
         (CharState::None, CharRecord::Gizmo(_)) => {
             f.cs = CharState::Gizmo(mvs_sim::chars::gizmo::GizmoState::default());
         }
+        (CharState::None, CharRecord::Jason(_)) => {
+            f.cs = CharState::Jason(mvs_sim::chars::jason::JasonState::default());
+        }
         _ => {}
     }
     match (&mut f.cs, r) {
@@ -1326,7 +1344,20 @@ fn char_load(f: &mut Fighter, r: &CharRecord, l: &mut Lx) {
         (CharState::VelmaPolice(s), CharRecord::VelmaPolice(r)) => crate::velma::police_load(s, r, l),
         (CharState::Marvin(s), CharRecord::Marvin(r)) => crate::marvin::marvin_load(s, r, l),
         (CharState::Gizmo(s), CharRecord::Gizmo(r)) => crate::gizmo::gizmo_load(s, r, l),
-        (CharState::Jason(_), CharRecord::None) => {}
+        (CharState::Jason(s), CharRecord::Jason(r)) => {
+            s.slot_mix.slot_mix = slot_mix_load(&r.slot_mix, l);
+            let b = s.slot_mix.slot_blend.get_or_insert_with(Default::default);
+            l.at("slot_blend", |l| slot_blend_load(b, &r.slot_blend, l));
+            rec_rows!(load s, r, l;
+                undying_charge: undying_charge, rage_ready: rage_ready, rage_attack: rage_attack,
+                resurrectionist: resurrectionist, resurrect_used: resurrect_used, bagging: bagging,
+                land_slash: land_slash, walk: walk, walk_from: walk_from, walk_t: walk_t, walk_stop: walk_stop,
+                gravity: gravity, gravity_falling: gravity_falling, gravity_sink: gravity_sink,
+                gravity_still: gravity_still, gravity_window: gravity_window, self_damage: self_damage,
+                bag_thrown: bag_thrown, bag_age: bag_age, bag_total: bag_total, bag_hits: bag_hits,
+                bag_air: bag_air, bag_bounce: bag_bounce, drag_face: drag_face, clamp: clamp, clamp_x: clamp_x, clamp_y: clamp_y, no_hit_pause: no_hit_pause,
+            );
+        }
         (_, r) => l.miss(format_args!("{r:?} for the World's character state")),
     }
 }

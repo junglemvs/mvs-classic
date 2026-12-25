@@ -272,7 +272,10 @@ pub fn blast_box_death_fx(w: &mut World, f: FighterId) {
     let asset = if asset == DEFAULT_RING_OUT { crate::name!("ROV_Default") } else { w.lit(asset) };
     let (p, tl, tr, bl, center) = ko_fx_inputs(w, f);
     let id = w.fighter(f).id;
-    w.events.push(Event::KoVfx { fighter: id, asset, hold, p, tl, tr, bl, center });
+    // (the fork's Jason: a Resurrectionist window's end vanishes in its own effect, `chars::jason::perks::vanish`)
+    if !crate::chars::jason::perks::resurrection_due(w, f) {
+        w.events.push(Event::KoVfx { fighter: id, asset, hold, p, tl, tr, bl, center });
+    }
     w.flow.step_ring_outs += 1;
     let at = w.flow.tick + js_ticks(hold);
     w.flow.timers.insert(0, flow::Timer { at, cmd: flow::TimerCmd::RingOutAnchorEnd, key: None });
@@ -318,6 +321,13 @@ pub fn check_blast(w: &mut World, f: FighterId) {
     if w.fighter(f).life.dead != 0.0 {
         return;
     }
+    // Deviation: the fork's Jason: the end of a Resurrectionist save's window is a knock-out where the fighter
+    // stands: it vanishes in the save's effect (`chars::jason::perks::vanish`), with no ring-out burst.
+    if crate::chars::jason::perks::resurrection_due(w, f) && !w.fighter(f).life.cant_die {
+        crate::chars::jason::perks::vanish(w, f);
+        ring_out(w, f);
+        return;
+    }
     let was = w.fighter(f).life.blast_in;
     let now = blast_overlaps(w, f);
     w.fighter_mut(f).life.blast_in = now;
@@ -345,17 +355,12 @@ pub fn check_blast(w: &mut World, f: FighterId) {
         out = true;
     }
     if out && !w.fighter(f).life.cant_die {
-        // Jason's Resurrectionist perk (`chars::jason`) may take the ring-out instead.
-        if crate::chars::jason::resurrect(w, f) {
+        // Deviation: the fork's Jason: a Resurrectionist save pulls the fighter back instead (`chars::jason::perks`).
+        if crate::chars::jason::perks::resurrect(w, f) {
             return;
         }
         ring_out(w, f);
     }
-}
-
-/// A ring-out with no blast-box test: Jason's Resurrectionist at the end of its saved fighter's time.
-pub(crate) fn force_ring_out(w: &mut World, f: FighterId) {
-    ring_out(w, f);
 }
 
 /// HandlePlayerKnockout past its gates (`checkBlast`'s `out`).

@@ -24,6 +24,7 @@ pub(crate) mod black_adam;
 pub(crate) mod bugs;
 pub(crate) mod creature;
 pub(crate) mod custom;
+pub(crate) mod jason;
 pub(crate) mod finn;
 pub(crate) mod garnet;
 pub(crate) mod gizmo;
@@ -297,7 +298,7 @@ pub(crate) struct HeldItem {
 }
 
 /// Every character's entry by its key, in this order (the order the held items are put on a view).
-static ENTRIES: [(&str, &CharRender); 24] = [
+static ENTRIES: [(&str, &CharRender); 25] = [
     (mvs_sim::chars::shaggy::KEY, &shaggy::RENDER),
     (mvs_sim::chars::morty::KEY, &morty::RENDER),
     (mvs_sim::chars::iron_giant::KEY, &iron_giant::RENDER),
@@ -322,10 +323,11 @@ static ENTRIES: [(&str, &CharRender); 24] = [
     (mvs_sim::chars::marvin::KEY, &marvin::RENDER),
     (mvs_sim::chars::stripe::KEY, &stripe::RENDER),
     (mvs_sim::chars::gizmo::KEY, &gizmo::RENDER),
+    (mvs_sim::chars::jason::KEY, &jason::RENDER),
 ];
 
 /// Every character module's mesh rules, in the same order (resolved once into crate::actors::mesh_rule's table).
-pub(crate) static RULES: [&[(&str, MeshRule)]; 23] = [
+pub(crate) static RULES: [&[(&str, MeshRule)]; 24] = [
     shaggy::RULES,
     morty::RULES,
     iron_giant::RULES,
@@ -349,6 +351,7 @@ pub(crate) static RULES: [&[(&str, MeshRule)]; 23] = [
     marvin::RULES,
     stripe::RULES,
     gizmo::RULES,
+    jason::RULES,
 ];
 
 /// `renderOf`: a character's entry, or [`CharRender::GENERIC`] for a custom character with no module of its own.

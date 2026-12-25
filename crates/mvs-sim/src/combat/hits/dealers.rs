@@ -674,6 +674,11 @@ pub(super) fn spawned_hit(
         vy += (v.vy - vy) * alpha;
     }
     let light = ar.kb <= 0.0 && bhs <= 0.0;
+    // Deviation: the fork's Jason: a hit his rage armor absorbs pauses no one (as apply_hit)
+    let no_pause = light && ar.rage;
+    if no_pause {
+        k.clear_pause();
+    }
     fh::record_damage(w, vic, taken, Some(inst));
     crate::world::flow::update_ffa_team_damage(w, vic, taken);
     // DamageAndLaunch's ApplyDamage (@2591): OnTakeAnyDamage after Comp_Actor_Damage's own handler; the causer is the
@@ -910,6 +915,9 @@ pub fn apply_level_hit(
     vx *= k.tier;
     vy *= k.tier;
     let light = ar.kb <= 0.0 && bhs <= 0.0;
+    if light && ar.rage {
+        k.clear_pause(); // Deviation: the fork's Jason (as apply_hit)
+    }
     fh::record_damage(w, vic, taken, None);
     crate::world::flow::update_ffa_team_damage(w, vic, taken);
     crate::world::flow::broadcast_take_any_damage(w, ActorRef::Fighter(vic), pre.dmg, Some(dealer));

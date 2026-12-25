@@ -879,7 +879,15 @@ fn melee_test(
     if !crate::world::depth3d::reach(w, att, vic) {
         return;
     }
-    let Some(vp) = victim_pose(w, vic) else { return };
+    // Deviation: the fork's Jason: his own hit boxes pass over the enemy he holds (his held hits deal to it).
+    if crate::chars::jason::grabs::spares(w, att, vic) {
+        return;
+    }
+    let Some(mut vp) = victim_pose(w, vic) else { return };
+    // Deviation: the fork's Jason: his hits meet on the play plane (chars::jason::flat)
+    if crate::chars::jason::flat::flat_hits(w, att) {
+        crate::chars::jason::flat::flatten_victim(w, vic, &mut vp);
+    }
     let pose = sample(w, att);
     let hs = take_actives(w, att);
     let mut sp = take_spheres(w);
@@ -913,6 +921,7 @@ fn melee_test_poses(
     let observed = ally && hits::ally_observed(w, att);
     let root_hits = w.fixed.samplers[&w.fighter(att).ch].root_hits; // a hit shape that meets the victim's root capsule
     let skip = |h: &Active| ally && !bound && !observed && !hit_ally_rows(&h.p);
+    let flat = crate::chars::jason::flat::flat_hits(w, att);
     // Activation: SetCollisionEnabled(QueryAndPhysics) at scale 1, then SetRelativeScale3D(HitBoxScale); both update
     // overlaps at once with the previous frame's bones. A queued Hitframe begins inside FinalizeBoneTransform, after
     // the bone buffers flipped (FinalizeAnimationUpdate 142ca33e0): SetCollisionEnabled tests the box where it
@@ -928,6 +937,9 @@ fn melee_test_poses(
             sp.clear();
             if let Some(op) = op.as_ref() {
                 hit_spheres_into(w, att, &h.p, op, CH_HURT, 1.0, top, h.copy, sp);
+                if flat {
+                    crate::chars::jason::flat::flatten_spheres(sp);
+                }
             }
             let hit = if sp.is_empty() { None } else { fh::hurt_hit(w, vic, sp, vp) };
             let hit = match hit {
@@ -953,6 +965,9 @@ fn melee_test_poses(
         // The fighter's own shapes (points with its hitboxes off), then the clone hurt shapes of a Disguise.
         sp.clear();
         hit_spheres_into(w, att, &h.p, pose, CH_HURT, 0.0, Real::INFINITY, None, sp);
+        if flat {
+            crate::chars::jason::flat::flatten_spheres(sp);
+        }
         for s in sp.iter() {
             let r = fh::hurt_rank(w, vic, s, vp);
             if r < 0.0 {

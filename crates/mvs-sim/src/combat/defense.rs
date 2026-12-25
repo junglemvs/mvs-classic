@@ -4,6 +4,7 @@
 use crate::Real;
 use crate::State;
 use crate::chars::CharState;
+use crate::chars::jason::undying::is_rage_armor;
 use crate::combat::buffs::{buff_of, buff_signal, end_buff};
 use crate::combat::hit::timer_ticks;
 use crate::consts::{
@@ -551,7 +552,11 @@ pub fn calculate_armor(
             if let Some(b) = buff_of(w, f, nb) {
                 end_buff(w, f, b);
             }
-        } else {
+        }
+        // Deviation: the fork's Jason: a pierce does not break his rage armor (`chars::jason::undying`). The pack is
+        // read after the buff above ended, which can take its own pack out.
+        let resists = w.fighter(f).armor.armor_packs.get(i).is_some_and(|a| is_rage_armor(a.kind));
+        if !pierce || resists {
             let a = &w.fighter(f).armor.armor_packs[i];
             let hits_left = if hs == 0.0 { a.max_hits } else { a.max_hits - 1.0 };
             if (a.max_hits == 0.0 || hits_left > 0.0)
@@ -857,6 +862,8 @@ pub struct CalculateArmorOut {
     pub damage: Real,
     pub kb: Real,
     pub hs: Real,
+    /// (the fork's own) Jason's rage armor absorbed the hit: it gives no hit pause when it lands on the light path.
+    pub rage: bool,
 }
 
 #[cfg(test)]

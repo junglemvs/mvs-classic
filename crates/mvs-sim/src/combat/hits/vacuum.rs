@@ -361,7 +361,8 @@ pub(super) fn hit_buffs_hit(
     }
     let spawn = if stage_item { buff::spawn_buff_unspared } else { buff::spawn_buff };
     for e in rows {
-        if e.apply_buff_hit && e.apply_buff_enemy {
+        // the fork's Jason: a grab holds one enemy (`chars::jason::grabs::spare_hold`)
+        if e.apply_buff_hit && e.apply_buff_enemy && !crate::chars::jason::grabs::spare_hold(w, src, e.applied_buffs) {
             spawn(
                 w,
                 vic,

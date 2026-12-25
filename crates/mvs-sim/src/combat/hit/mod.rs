@@ -935,12 +935,12 @@ pub fn dealt_hit_pause(
     queue_until_pose: bool,
     hitpause_sec: Real,
 ) {
-    // Jason's AnimNotify_JasonNoHitPause window (`chars::jason`): his own hits give him none.
-    if crate::chars::jason::no_hit_pause(w, f) {
-        return;
-    }
     // GetHitPauseTime < HitPauseTime in seconds, as the victim side (take_hit_pause).
     if !(hit_pause_remaining(w, f) < raw_hit_pause) {
+        return;
+    }
+    // Deviation: the fork's Jason: a swing that keeps moving through its hit (`chars::jason::motion`)
+    if crate::chars::jason::motion::no_hit_pause(w, f) {
         return;
     }
     if w.fighter(f).hit.in_hit_pause_pose || !queue_until_pose {
