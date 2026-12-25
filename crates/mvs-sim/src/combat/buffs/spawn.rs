@@ -231,6 +231,10 @@ pub(crate) fn spawn_buff_unspared(
     }
     let d = Def::of(buff_def(w, own, cls));
     if let Some(si) = d.obj("StateInfo") {
+        // the fork's Jason: Undying refuses the held group's buffs, as a blocker would
+        if crate::chars::jason::undying::refuses_hold(w, f, si.get("Group").and_then(Value::as_str)) {
+            return None;
+        }
         let (bg, kg, bb, kb) = (
             name_list(si, "BlockerGroups"),
             name_list(si, "BreakGroups"),

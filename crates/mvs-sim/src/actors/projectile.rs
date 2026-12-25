@@ -31,6 +31,19 @@ use mvs_data::value::Props;
 use mvs_data::value::Value;
 use std::sync::{Arc, LazyLock};
 
+/// (the fork's own) A spawn's own death spawn chance. Unset (every base game projectile) it adds nothing to the state
+/// hash, which the official build compares online.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DeathChance(pub Option<Real>);
+
+impl crate::state::StateHash for DeathChance {
+    fn hash_state(&self, h: &mut crate::state::StateHasher) {
+        if self.0.is_some() {
+            self.0.hash_state(h);
+        }
+    }
+}
+
 /// A spawned projectile (or a projectile-family actor: a shockwave of Bugs, a car). Its data (`p`, the actor CDO;
 /// `boxes`, the owner character's box tables) is the class's and the character's.
 #[derive(State, Debug)]
@@ -142,7 +155,7 @@ pub struct Projectile {
     /// `MAX_LIFE`: the life a kind set past the class data's, `None` the data's.
     pub max_life: Option<Real>,
     /// (the fork's own) 'SpawnAtDeathChanceOverride' of the spawn notify: the death spawn's chance in place of the class's.
-    pub death_chance: Option<Real>,
+    pub death_chance: DeathChance,
     /// `ATTACHED_VEL`: the velocity it had when it was attached.
     pub attached_vel: Option<(Real, Real)>,
     /// `INIT_SPEED`: the spawn's InitialSpeed where a kind changed it.
@@ -344,7 +357,7 @@ impl Projectile {
             no_collision: false,
             solids: None,
             max_life: None,
-            death_chance: None,
+            death_chance: DeathChance::default(),
             attached_vel: None,
             init_speed: None,
             spawn_scale: None,
@@ -1286,7 +1299,7 @@ pub fn make_projectile(
             }
         }
     };
-    pr.death_chance = num(Some(notify), "SpawnAtDeathChanceOverride").filter(|c| *c >= 0.0);
+    pr.death_chance = DeathChance(num(Some(notify), "SpawnAtDeathChanceOverride").filter(|c| *c >= 0.0));
     pr.bounce = if truthy(pmv.get("bShouldBounce")) && !truthy(p.get("DestroyOnCollideWithEnvironment")) {
         num(pmo, "Bounciness").unwrap_or(0.6)
     } else {

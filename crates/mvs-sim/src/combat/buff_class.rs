@@ -341,6 +341,13 @@ pub enum BuffClass {
     GauntletBurningCombo,
     GauntletGrappler,
     GauntletOverclock,
+    // chars/jason (fork-only)
+    BuffJasonUndying,
+    BuffJasonUndyingAlly,
+    BuffJasonUndyingRage,
+    BuffJasonResurrectionist,
+    BuffJasonMonstrousSidestep,
+    BuffJasonResurrectionistActivated,
     MarcelineEmpress,
     MarcelineBard,
     MarcelineWindTunnels,
@@ -348,7 +355,7 @@ pub enum BuffClass {
 
 impl BuffClass {
     /// Every class, in the order of the variants.
-    pub const ALL: [BuffClass; 300] = [
+    pub const ALL: [BuffClass; 306] = [
         BuffClass::BuffInvisibility,
         BuffClass::BuffInvisibilityFog,
         BuffClass::BuffInvulnerable,
@@ -646,6 +653,12 @@ impl BuffClass {
         BuffClass::GauntletBurningCombo,
         BuffClass::GauntletGrappler,
         BuffClass::GauntletOverclock,
+        BuffClass::BuffJasonUndying,
+        BuffClass::BuffJasonUndyingAlly,
+        BuffClass::BuffJasonUndyingRage,
+        BuffClass::BuffJasonResurrectionist,
+        BuffClass::BuffJasonMonstrousSidestep,
+        BuffClass::BuffJasonResurrectionistActivated,
         BuffClass::MarcelineEmpress,
         BuffClass::MarcelineBard,
         BuffClass::MarcelineWindTunnels,
@@ -971,6 +984,12 @@ impl BuffClass {
             BuffClass::GauntletBurningCombo => "Buff_GauntletBurningCombo_C",
             BuffClass::GauntletGrappler => "Buff_GauntletGrappler_C",
             BuffClass::GauntletOverclock => "Buff_GauntletOverclock_C",
+            BuffClass::BuffJasonUndying => "Buff_Jason_Undying_C",
+            BuffClass::BuffJasonUndyingAlly => "Buff_Jason_UndyingAlly_C",
+            BuffClass::BuffJasonUndyingRage => "Buff_Jason_UndyingRage_C",
+            BuffClass::BuffJasonResurrectionist => "Buff_Jason_Resurrectionist_C",
+            BuffClass::BuffJasonMonstrousSidestep => "Buff_Jason_MonstrousSidestep_C",
+            BuffClass::BuffJasonResurrectionistActivated => "Buff_Jason_ResurrectionistActivated_C",
             BuffClass::MarcelineEmpress => "Perk_C031_Empress_C",
             BuffClass::MarcelineBard => "Perk_C031_Bard_C",
             BuffClass::MarcelineWindTunnels => "Perk_C031_WindTunnels_C",

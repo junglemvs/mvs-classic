@@ -154,6 +154,8 @@ pub(crate) fn consider(w: &mut World, victim: FighterId, vx: Real, mut vy: Real)
         || f.moves.pull.is_some()
         || fighter::no_collision(w, victim)
         || buffs::survives_blast_jump_out(w, victim)
+        // (the fork's Jason: a Resurrectionist save takes the ring-out over)
+        || crate::chars::jason::perks::would_save(w, victim)
     {
         return;
     }

@@ -65,7 +65,7 @@ pub enum CharState {
     VelmaPolice(velma::VelmaPoliceState),
     Marvin(marvin::MarvinState),
     Gizmo(gizmo::GizmoState),
-    /// Jason (the `jason` mod package, by Dispat): last, so the other variants keep their places.
+    /// Fork-only (a custom fighter).
     Jason(jason::JasonState),
 }
 

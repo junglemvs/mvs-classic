@@ -835,6 +835,7 @@ PS_WonderWomanShieldBreak
 PS_WonderWoman_Perk_Evade
 P_Impact_Ice
 ParentProjectilePhysics_C
+Parry
 Patrolling_BehaviorTree
 Pawn
 Pawn_C015 UpdateTastySpeedBoost(true): Buff_TastySpeedBoost is not ported (chars/taz/tasty.rs)

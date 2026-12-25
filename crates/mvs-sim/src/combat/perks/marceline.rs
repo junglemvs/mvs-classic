@@ -178,7 +178,7 @@ fn bard_begin(w: &mut World, _f: FighterId, buff: BuffRef, _instigator: Option<F
 fn playing_bass(w: &World, f: FighterId) -> bool {
     use crate::fighter::anim::{MontageSlot, instance_section, slot_blending_out};
     instance_section(w, f, MontageSlot::Main).is_some_and(|(montage, section)| {
-        montage == crate::name!("Shaggy_RageBuilder_Montage")
+        w.names.str(montage) == "Shaggy_RageBuilder_Montage"
             && !w.names.str(section).eq_ignore_ascii_case("End")
             && !slot_blending_out(w, f, MontageSlot::Main)
     })
@@ -278,7 +278,8 @@ fn bard_tick(w: &mut World, f: FighterId, buff: BuffRef) -> bool {
         for ally in allies {
             grant_bard_speed(w, ally, until);
         }
-        crate::fighter::match_side::sfx(w, f, Some(crate::name!("sfx_shared_combat_speed_buff_start")));
+        let start = crate::fighter::common::lit(w, "sfx_shared_combat_speed_buff_start");
+        crate::fighter::match_side::sfx(w, f, Some(start));
     }
     false
 }

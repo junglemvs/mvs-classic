@@ -1044,7 +1044,8 @@ pub fn falling_lateral_accel(w: &World, f: FighterId, x: Real) -> Real {
     if ctl != 0.0 && fi.body.vx.abs() < air_boost_threshold(w, f) {
         ctl = min(1.0, fi.air.air_boost_mult * ctl);
     }
-    let a = max_accel_air(w, f); // FallingAccelerationMultiplier x BaseAirAcceleration
+    // FallingAccelerationMultiplier x BaseAirAcceleration (and the fork's Jason's air speed)
+    let a = max_accel_air(w, f) * crate::chars::jason::air_speed(w, f);
     max(-a, min(a, x * a * ctl))
 }
 
@@ -1054,7 +1055,7 @@ pub fn falling_lateral(w: &mut World, f: FighterId, h: Real, aa: Real) {
     let ff = w.fighter(f).air.fall_lat_friction;
     let b = braking_decel_falling(w, f);
     let v = w.fighter(f).body.vx;
-    let mx = crate::fighter::max_walk(w, f);
+    let mx = crate::fighter::max_walk(w, f) * crate::chars::jason::air_speed(w, f);
     let over = v * v > mx * mx * 1.01;
     let mut nv = v;
     if aa == 0.0 || over {

@@ -1804,7 +1804,10 @@ fn place_view(r: &mut Rec, clips: &mut Clips, w: &World, ghost: Ghost) {
     let parts_only = kept.is_some_and(|k| !k.is_empty());
     // (the port's own Ghosts hides a fighter between its attacks, hits and flashes, or draws its outline alone for a
     // player of this machine: crate::ghost)
-    let drawn = !dead && (shown || parts_only);
+    // (a fighter in Jason's sleeping bag is not drawn: the bag's filled mesh stands for it)
+    // (nor is Jason in Mist Step's mist, nor a fighter Resurrectionist carries back: their Unrevealable tag)
+    let bagged = mvs_sim::chars::jason::grabs::in_bag(w, f) || mvs_sim::chars::jason::hidden(w, f);
+    let drawn = !dead && !bagged && (shown || parts_only);
     r.ghost = if drawn { ghost } else { Ghost::Shown };
     r.visible = drawn && ghost == Ghost::Shown;
     r.view.parts_only = parts_only;

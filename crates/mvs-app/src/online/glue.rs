@@ -564,7 +564,8 @@ pub fn mod_ids(store: &mvs_store::Store) -> (String, String) {
             .collect(),
     );
     let mut game = String::new();
-    for c in store.chars_layer().into_iter().flat_map(|m| &m.characters) {
+    // (a character switched off, listed with no data, is no part of it)
+    for c in store.chars_layer().into_iter().flat_map(|m| &m.characters).filter(|c| !c.hash.starts_with("off-")) {
         game.push_str(&format!("{}:{};", c.key, c.bytes));
     }
     if !game.is_empty()

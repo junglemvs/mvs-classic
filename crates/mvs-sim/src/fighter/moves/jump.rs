@@ -478,7 +478,7 @@ fn fast_fall_block(w: &World, f: FighterId) -> bool {
 /// `fastFallStacks`: the BPI_SetBlockFastFall callers.
 // Deviation: BPI_SetBlockFastFall writes one bool, so the build keeps the last writer's; the port ORs the writers.
 fn fast_fall_stacks(w: &World, f: FighterId) -> bool {
-    let arya_stun = w.fighter(f).ch == crate::name!("arya")
+    let arya_stun = w.names.str(w.fighter(f).ch) == "arya"
         && crate::combat::buffs::has_buff(w, f, crate::name!("Buff_Arya_FallingFacade_C"))
         && w.names
             .get("Arya_DisguiseAttack_Air_montage")

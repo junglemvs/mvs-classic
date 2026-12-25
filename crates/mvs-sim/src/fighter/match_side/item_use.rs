@@ -31,7 +31,7 @@ pub fn hold_montage(w: &World, f: FighterId, b: Btn, d: Dir) -> Option<Name> {
             .montages
             .montage
             .as_ref()
-            .is_some_and(|m| m.montage.name == crate::name!("Shaggy_RageBuilder_Montage"))
+            .is_some_and(|m| w.names.str(m.montage.name) == "Shaggy_RageBuilder_Montage")
     {
         return None;
     }
