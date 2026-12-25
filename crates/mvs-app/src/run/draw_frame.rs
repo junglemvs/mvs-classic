@@ -268,6 +268,7 @@ impl MatchLoop {
             renderer.draw(&input, particles, Some(back))?
         };
         let t2 = Instant::now();
+        grow_log(renderer, input.tick, ms(t1, t2));
         perf.section("render", ms(t1, t2));
         perf.gpu(times.gpu, &times.passes);
         // (a Rave's tier follows the GPU's frames, drawn ones only)
@@ -605,4 +606,24 @@ impl MatchLoop {
         }
         Ok(true)
     }
+}
+
+/// (dev, `MVS_GROW_LOG` set) what a match frame's draw made that the warm-up had not (`mvs_render::warm::Census`), with
+/// the draw's time: the first-use hitches' finder.
+fn grow_log(renderer: &mvs_render::Renderer, tick: u32, draw_ms: f64) {
+    use std::sync::{Mutex, OnceLock};
+    static ON: OnceLock<bool> = OnceLock::new();
+    static LAST: Mutex<Option<mvs_render::warm::Census>> = Mutex::new(None);
+    if !*ON.get_or_init(|| std::env::var_os("MVS_GROW_LOG").is_some()) {
+        return;
+    }
+    let now = renderer.census();
+    let Ok(mut last) = LAST.lock() else { return };
+    if let Some(before) = last.as_ref() {
+        let g = before.grown(&now);
+        if !g.is_empty() || draw_ms > 8.0 {
+            eprintln!("mvs: grow t{tick} draw {draw_ms:.1} ms: {}", g.join("; "));
+        }
+    }
+    *last = Some(now);
 }
