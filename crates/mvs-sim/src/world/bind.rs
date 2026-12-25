@@ -17,7 +17,11 @@ pub fn intern_all(names: &mut Names, data: &GameData) {
     walk(&mut c, &data.default_character, "default_character");
     for (k, ch) in &data.chars {
         intern(c.names, k);
-        walk(&mut c, &**ch, k);
+        // (the fork's own) a skin mod's additions wait for `intern_added`
+        match data.unpatched.get(k) {
+            Some(own) => walk(&mut c, &**own, k),
+            None => walk(&mut c, &**ch, k),
+        }
     }
     walk(&mut c, &data.items, "items");
     walk(&mut c, &data.stage_manifest, "stage_manifest");
@@ -36,6 +40,18 @@ pub fn intern_all(names: &mut Names, data: &GameData) {
 fn walk<T: Serialize + ?Sized>(c: &mut Collect<'_>, v: &T, what: &str) {
     if let Err(e) = v.serialize(c) {
         panic!("binding the data's strings: {what}: {e}");
+    }
+}
+
+/// (the fork's own) Interns what skin mods (or the Arya perk pack) added to the characters' data
+/// (`GameData::unpatched`), after the data's and the set-up's strings: every string the official game interns keeps
+/// its number.
+pub fn intern_added(names: &mut Names, data: &GameData) {
+    let mut c = Collect { names };
+    for (k, ch) in &data.chars {
+        if data.unpatched.contains_key(k) {
+            walk(&mut c, &**ch, k);
+        }
     }
 }
 

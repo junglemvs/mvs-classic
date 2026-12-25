@@ -436,6 +436,7 @@ impl World {
         }
         bind::intern_all(&mut names, &data);
         bind::intern_setup(&mut names, setup);
+        bind::intern_added(&mut names, &data);
         let mode_spawns = setup.mode.is_some();
         let mut fighters = Arena::default();
         let mut players = Vec::new();

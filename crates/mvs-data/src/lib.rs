@@ -148,6 +148,12 @@ pub struct GameData {
     /// By key, in code-unit order: the default character, the match's and
     /// the data-only keys they need. Each is the store's one copy ([`char_data`]).
     pub chars: IndexMap<String, Arc<CharData>>,
+    /// (the fork's own) The store's own entry of each of `chars` that skin mods (or the Arya perk pack) added to:
+    /// the bind interns its strings in the official order and the additions' strings after the set-up's, so every
+    /// string the official game has keeps the official build's number (a Name's number is in the state hash): a
+    /// player with a Shaggy skin mod stays in sync with one without (Shaggy, the default character, is in every
+    /// match's data).
+    pub unpatched: IndexMap<String, Arc<CharData>>,
     pub stage: StageData,
     pub items: Option<ItemsData>,
     pub default_character: String,
@@ -214,10 +220,15 @@ impl GameData {
         }
         all.sort();
         let mut chars = IndexMap::new();
+        let mut unpatched = IndexMap::new();
         for k in all {
             let p = path::char(&k);
             if !pack.has(&p) {
                 return Err(DataError::NoChar(k));
+            }
+            let own: Arc<CharData> = shared(store, &p)?;
+            if !Arc::ptr_eq(&raw_char_data(store, &k)?, &own) {
+                unpatched.insert(k.clone(), own);
             }
             let cd = char_data(store, &k)?;
             chars.insert(k, cd);
@@ -236,6 +247,7 @@ impl GameData {
         }
         Ok(GameData {
             chars,
+            unpatched,
             stage: st.data.clone(),
             items: Some(copy(store, path::ITEMS)?),
             default_character: index.default_character.clone(),
