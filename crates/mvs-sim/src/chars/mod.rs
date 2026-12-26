@@ -67,6 +67,12 @@ pub enum CharState {
     Gizmo(gizmo::GizmoState),
     /// Fork-only (a custom fighter).
     Jason(jason::JasonState),
+    // The trace adapter needs an exhaustive match under Cargo feature
+    // unification. Only the Lab package feature constructs this variant.
+    #[cfg(not(feature = "custom-fighters"))]
+    Package([i32; 16]),
+    #[cfg(feature = "custom-fighters")]
+    Package(crate::package::script::Values),
 }
 
 /// Every character module's entries, in the character registry's order: the notifies Gizmo and Stripe share (its first

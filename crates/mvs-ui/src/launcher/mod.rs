@@ -11,17 +11,12 @@
 //! Deviation: no game log (the game's program writes its lines to its own console; the Game log tab stays off).
 
 pub mod draw;
+mod edit;
 pub mod fonts;
 pub mod import_view;
 pub mod mods;
 pub mod notes;
 pub mod paint;
-/// Index of the lowest measured latency, preferring the release server on a tie.
-pub fn fastest_region(ms: [Option<u64>; 2]) -> Option<usize> {
-    ms.into_iter().enumerate().filter_map(|(i, m)| m.map(|n| (n, i))).min().map(|(_, i)| i)
-}
-
-mod edit;
 mod screens;
 mod sky;
 pub mod words;
@@ -143,7 +138,7 @@ pub struct Phase {
 pub struct Build {
     /// Import is done, waiting for the store check before returning to Home.
     pub verifying: bool,
-    /// The run stopped with this message (setup's step shows it; Home goes back to its state).
+    /// Setup's build stopped with this message. Rebuilds report failures on Home.
     pub stopped: Option<String>,
     /// 0..1.
     pub frac: f64,
@@ -188,6 +183,21 @@ pub struct LogLine {
     pub text: String,
 }
 
+/// A full rebuild from Game files can fail while the current files are still playable.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlayProblem {
+    Play(String),
+    Rebuild(String),
+}
+
+impl PlayProblem {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Play(msg) | Self::Rebuild(msg) => msg,
+        }
+    }
+}
+
 /// Home's facts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HomeView {
@@ -195,6 +205,7 @@ pub struct HomeView {
     /// The status line: its dot, its bold words, the rest.
     pub status: (Tone, String, String),
     pub problem: String,
+    pub play_problem: Option<PlayProblem>,
     pub update_problem: Option<String>,
     /// Release offered by the feed, independent of the cached patch notes.
     pub offered_version: Option<String>,
@@ -248,85 +259,58 @@ pub struct Shortcuts {
     pub start_menu: bool,
 }
 
-/// (the port's own) Where custom games or matchmaking go, as the Online tab's summary says it.
+/// (the port's own) A match server's ping on the Online page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Way {
+pub enum Ping {
     #[default]
-    Relay,
-    Epic,
-    Lan,
-    /// A custom game with no connection: a local lobby, this PC's players and bots.
-    Local,
-    /// The game signs in still.
-    SigningIn,
-    /// Matchmaking with the relay and Epic both off.
-    Off,
-    /// Matchmaking with the relay or Epic on, neither signed in.
-    SignedOut,
-    /// Matchmaking with the relay reached but running another version of the game, and Epic not signed in.
-    RelayVersion,
+    Checking,
+    Ms(u64),
+    NoAnswer,
+    /// It answered, and takes no matches of this version of the game.
+    OtherVersion,
 }
 
-/// (the port's own) The Online tab's summary: where custom games and matchmaking go, from the switches while no game
-/// runs, else from the game's own net state.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OnlineSummary {
-    pub custom: Way,
-    pub queue: Way,
+/// (the port's own) A match server's row on the Online page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerRow {
+    pub address: String,
+    /// Its name ('' none: a player's own, shown by its address).
+    pub name: String,
+    pub on: bool,
+    /// The player added it and can remove it.
+    pub added: bool,
+    pub ping: Ping,
 }
 
-/// The settings' Online tab (launcher.ts drawOnline): the config the program runs on and each backend's line. A
-/// `Note` with no text is hidden. The boxes' text is the page's while one has the focus.
+/// The settings' Online page: the config the program runs on and each backend's line. A `Note` with no text is
+/// hidden. The boxes' text is the page's while one has the focus.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OnlineSettingsView {
-    /// (the port's own) Where custom games and matchmaking go, and a change the running game holds until its lobby
-    /// or queue closes.
-    pub summary: OnlineSummary,
-    pub live: bool,
-    pub tested_routes: Option<OnlineSummary>,
-    pub held: bool,
-    /// The relay's address ('' none), kept while its switch is off; the switch.
-    pub relay: String,
-    pub relay_on: bool,
-    /// (the port's own) online.json's relay ('' none: no hint, no "Use default") and where it is hosted ('' not said).
-    pub relay_default: String,
-    pub relay_na: String,
-    pub region_ms: [Option<u64>; 2],
-    pub checking_regions: bool,
-    pub relay_region: String,
-    /// (the port's own) What the default relay's region means for a far player, under the relay's switch while its
-    /// address is the default ('' hidden).
-    pub relay_far: String,
-    pub eos: bool,
-    /// LAN's port; None: LAN is off.
-    pub lan: Option<u16>,
-    /// The port box's text while it has no focus.
-    pub lan_port: String,
-    pub direct: bool,
-    /// The look at the typed address (launcher.ts relayStatus), and the relay's, Epic's, LAN's and the direct
-    /// links' lines.
-    pub relay_status: Note,
-    /// (the port's own) The look's relay is known with another key than it proved: "Trust new key" under its line.
-    pub relay_trust: bool,
-    pub relay_now: Note,
-    pub epic_now: Note,
-    pub lan_now: Note,
-    pub direct_now: Note,
-    /// The boxes' text is not an address / a port.
-    pub relay_bad: bool,
-    pub port_bad: bool,
-    /// (the port's own) The one line of online play, above the test and the switches: its headline, and what it
-    /// means or what to do under it ('' none).
+    /// (the port's own) The one line of online play at the top, and what it means or what to do under it ('' none).
     pub line: Note,
     pub line_detail: String,
+    /// (the port's own) A change the running game holds until its lobby or queue closes.
+    pub held: bool,
+    /// (the port's own) The match servers, the main one first; no more can be added.
+    pub servers: Vec<ServerRow>,
+    pub servers_full: bool,
+    /// (the port's own) Why the address typed was not added, and how many were since the launcher opened (each closes
+    /// the page's box).
+    pub add_note: Note,
+    pub added: u32,
+    pub eos: bool,
+    /// Epic's and LAN's lines.
+    pub epic_now: Note,
+    pub lan_now: Note,
+    /// LAN's port; None: LAN is off.
+    pub lan: Option<u16>,
+    /// The port box's text while it has no focus, and whether what was typed is no port.
+    pub lan_port: String,
+    pub port_bad: bool,
+    pub direct: bool,
     /// The last Test connection's lines (none: not run), and a test under way.
     pub test: Vec<Note>,
     pub testing: bool,
-    /// (the port's own) The test's relay is one the player chose, known with another key than it proved: "Trust new
-    /// key" under the test's lines.
-    pub test_trust: bool,
-    /// The Advanced fold (LAN's port and the direct links) is open.
-    pub advanced: bool,
 }
 
 /// The settings overlay's facts.
@@ -345,6 +329,54 @@ pub struct SettingsView {
     pub busy: bool,
     pub can_rebuild: bool,
     pub shortcuts: Shortcuts,
+}
+
+#[cfg(feature = "custom-fighters")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FighterView {
+    pub folder: String,
+    pub checking: bool,
+    pub on: bool,
+    pub note: String,
+    /// The fighter to replace waits for the player's answer.
+    pub replace: Option<FighterSwap>,
+    pub rows: Vec<FighterRow>,
+}
+#[cfg(feature = "custom-fighters")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FighterName {
+    pub name: String,
+    pub creator: String,
+    pub version: u32,
+}
+/// Two fighters of one id: anyone can give theirs the id of another's.
+#[cfg(feature = "custom-fighters")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct FighterSwap {
+    pub old: FighterName,
+    pub new: FighterName,
+}
+#[cfg(feature = "custom-fighters")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct FighterRow {
+    /// Only id-named package directories may be deleted through the launcher.
+    pub managed: bool,
+    pub portrait: Option<std::sync::Arc<crate::element::LabAtlas>>,
+    pub id: String,
+    pub name: String,
+    pub creator: String,
+    pub page: String,
+    pub version: u32,
+    pub on: bool,
+}
+#[cfg(feature = "custom-fighters")]
+#[derive(Clone, Debug, PartialEq)]
+pub enum FighterAction {
+    Master,
+    Toggle(String),
+    Remove(String),
+    Confirm,
+    Cancel,
 }
 
 /// What the launcher shows this frame.
@@ -366,6 +398,9 @@ pub struct Model {
     pub notes: Vec<notes::PatchNote>,
     /// (the port's own) The Mods page over Home, and Home's "N mods on".
     pub mods: mods::ModsView,
+    pub adding_mod: bool,
+    #[cfg(feature = "custom-fighters")]
+    pub fighters: FighterView,
 }
 
 /// The player's choices.
@@ -409,6 +444,7 @@ pub enum Action {
     PlayNow,
     /// The more menu's "Check for updates".
     CheckUpdates,
+    DismissPlayProblem,
     DismissUpdateProblem,
     /// (the port's own) The crash notice's close.
     DismissCrash,
@@ -423,27 +459,22 @@ pub enum Action {
     ChangeBeta,
     ShortcutDesktop,
     ShortcutStartMenu,
-    /// The relay box's text, RELAY_TYPE_MS after the last key (launcher.ts oninput): looked at, saved when it
-    /// answers; an empty box is saved as no relay.
-    RelayTyped(String),
-    /// Enter in the relay box: saved at once, then looked at.
-    RelayEnter(String),
-    /// The port box's text, RELAY_TYPE_MS after the last key / on Enter: saved when it is a port.
+    /// (the port's own) Add in the box for a match server's address, or Enter in it.
+    AddServer(String),
+    /// (the port's own) The match server at this address: its Remove, its switch.
+    RemoveServer(String),
+    ToggleServer(String),
+    /// The port box's text, saved a moment after the last key / on Enter: saved when it is a port.
     PortTyped(String),
     PortEnter(String),
-    /// The relay's, Epic's, LAN's and the direct links' switches clicked.
-    ToggleRelay,
+    /// Epic's, LAN's and the direct links' switches clicked.
     ToggleEos,
     ToggleLan,
     ToggleDirect,
-    /// (the port's own) Test connection, its Copy (the result as text to the clipboard), and the Advanced fold.
+    /// (the port's own) Test connection, and its Copy (the result as text to the clipboard).
     TestConnection,
     CopyTest,
-    ToggleAdvanced,
     RestoreOnline,
-    /// (the port's own) "Trust new key": the relay in the box or the test's, known with another key than it proved
-    /// now, kept with the new one.
-    TrustRelay,
     /// (the port's own) A text box's Ctrl+C / Ctrl+X: its text to the clipboard.
     CopyText(String),
     /// (the port's own) Enter in step 1's install box and in step 2's folder box: the folder typed or pasted.
@@ -451,15 +482,16 @@ pub enum Action {
     BetaTyped(String),
     /// (the port's own) The Mods page opened: the app looks at the folder at once.
     ModsOpened,
+    #[cfg(feature = "custom-fighters")]
+    Fighters(FighterAction),
     /// The "Use mods" switch, a mod's switch (its file), a mod moved to a place of the list.
     ToggleUseMods,
     ToggleMod(String),
     MoveMod(String, usize),
-    OpenModsFolder,
     BrowseMods,
-    /// The file picker for a .pak or .zip.
-    AddMod,
-    ApplyMods,
+    ModdingGuide,
+    OpenModsFolder,
+    RemoveMod(String),
     /// After an apply failed: the game without the mod layer.
     PlayWithoutMods,
     /// The title bar's buttons (launcher.ts win-min, win-close).
@@ -472,7 +504,8 @@ pub enum Action {
 enum Focus {
     #[default]
     None,
-    Relay,
+    /// The Online page's box for a match server's address.
+    Server,
     Port,
     Root,
     Beta,
@@ -481,7 +514,7 @@ enum Focus {
 /// The longest folder path a setup box holds.
 const PATH_MAX: usize = 1024;
 
-/// How long after the last key a box's text is looked at (launcher.ts RELAY_TYPE_MS), s.
+/// How long after the last key a box's text is looked at, s.
 const TYPE_PAUSE: f64 = 0.6;
 
 /// The overlays and the parts the page keeps between frames.
@@ -498,15 +531,17 @@ struct PageState {
     details: bool,
     /// The body's scroll of each setup step, the log's, the details'.
     scroll: [f32; 3],
-    /// (the port's own) The Online tab's scroll (its Advanced fold and test lines open).
+    /// (the port's own) The Online page's scroll, and its test lines open.
     online_scroll: f32,
-    connections: bool,
     test_details: bool,
-    edit_server: bool,
+    /// (the port's own) The box for a match server's address is open; `OnlineSettingsView::added` as last seen.
+    add_server: bool,
+    servers_added: u32,
+    /// Whether that box was open, and with a line on what is wrong, at the last frame.
+    add_shown: (bool, bool),
     reset_network: bool,
-    applying_server: bool,
-    reveal_advanced: bool,
     confirm_rebuild: bool,
+    rebuild_space: Option<String>,
     feedback_at: Option<f64>,
     copied_at: Option<f64>,
     /// The picture's fade in started.
@@ -520,12 +555,14 @@ struct PageState {
     issue_scroll: f32,
     note_pictures_at: Option<f64>,
     screen: Screen,
-    /// The Online tab's boxes: the focus, their text, and the page clock of the last key in each.
+    /// The Online page's boxes: the focus, their text, and the page clock of the last key in the port's.
     focus: Focus,
     editor: edit::Editor,
-    relay_box: String,
+    server_box: String,
+    /// The text last tried with Add or Enter.
+    server_tried: String,
     port_box: String,
-    typed_at: [Option<f64>; 2],
+    typed_at: Option<f64>,
     /// (the port's own) The setup steps' folder boxes: the install location, the beta's folder.
     root_box: String,
     root_origin: String,
@@ -533,12 +570,13 @@ struct PageState {
     beta_box: String,
     /// The beta step's problem line was scrolled into view (once each time one appears).
     beta_problem_shown: bool,
-    /// (the port's own) The Mods page over Home: open, the mod opened in it (its file), the list's scroll, a row
+    /// (the port's own) The Mods page over Home: open, a pending removal, the list's scroll, a row
     /// being dragged, the pointer's button last frame (a press starts a drag).
     mods: bool,
-    mod_open: Option<String>,
+    remove_mod: Option<String>,
+    #[cfg(feature = "custom-fighters")]
+    cosmetic_tab: bool,
     mods_scroll: f32,
-    library_scroll: f32,
     drag: Option<Drag>,
     was_down: bool,
     /// The scroll bar held by the pointer (any pane's).
@@ -558,6 +596,9 @@ struct Drag {
 impl PageState {
     /// Cancel the topmost interaction first.
     fn escape(&mut self, classic: bool) {
+        if self.mods && self.remove_mod.take().is_some() {
+            return;
+        }
         if classic {
             self.bar = None;
             if self.guide {
@@ -569,8 +610,7 @@ impl PageState {
                 if std::mem::take(&mut self.confirm_rebuild) || std::mem::take(&mut self.reset_network) {
                     return;
                 }
-                if std::mem::take(&mut self.edit_server) {
-                    self.applying_server = false;
+                if std::mem::take(&mut self.add_server) {
                     self.focus = Focus::None;
                     return;
                 }
@@ -588,22 +628,19 @@ impl PageState {
         self.guide = false;
         self.menu = false;
         self.note = None;
-        if self.mod_open.take().is_none() {
-            self.mods = false;
-        } else if classic {
-            self.mods_scroll = self.library_scroll;
-        }
+        self.mods = false;
         self.drag = None;
     }
 
     /// Apply edits, then submit folder paths or schedule connection checks.
     fn type_into(&mut self, m: &Model, keys: &[&str], typed: &[char], t: f64, out: &mut Vec<Action>) {
         self.editor.shift = keys.contains(&"LeftShift") || keys.contains(&"RightShift");
-        let online = self.settings && self.tab == screens::ONLINE_TAB && (!tree_fort_enabled() || self.connections);
+        let online = self.settings && self.tab == screens::ONLINE_TAB;
         let open = !self.guide
             && match self.focus {
                 Focus::None => false,
-                Focus::Relay | Focus::Port => online,
+                Focus::Server => online && self.add_server,
+                Focus::Port => online,
                 Focus::Root => !self.settings && m.screen == Screen::Install,
                 Focus::Beta => !self.settings && m.screen == Screen::Beta,
             };
@@ -612,13 +649,13 @@ impl PageState {
             self.editor.bind(Focus::None, "");
             return;
         }
-        let (k, max) = match self.focus {
-            Focus::Relay => (0, 255),
-            Focus::Port => (1, 5),
-            _ => (2, PATH_MAX),
+        let max = match self.focus {
+            Focus::Server => 255,
+            Focus::Port => 5,
+            _ => PATH_MAX,
         };
         let text = match self.focus {
-            Focus::Relay => &mut self.relay_box,
+            Focus::Server => &mut self.server_box,
             Focus::Port => &mut self.port_box,
             Focus::Root => &mut self.root_box,
             _ => &mut self.beta_box,
@@ -626,14 +663,14 @@ impl PageState {
         self.editor.bind(self.focus, text);
         let edited = self.editor.edit(text, max, keys, typed, out);
         let text = text.clone();
-        if k == 0 && tree_fort_enabled() {
+        if self.focus == Focus::Server {
             if keys.contains(&"Enter") && !text.trim().is_empty() {
-                self.applying_server = true;
-                out.push(Action::RelayEnter(text));
+                self.server_tried.clone_from(&text);
+                out.push(Action::AddServer(text));
             }
             return;
         }
-        if k == 2 {
+        if self.focus != Focus::Port {
             // (a folder box acts on Enter only, then lets the keyboard go: the box shows the folder the launcher took)
             if keys.contains(&"Enter") {
                 self.focus = Focus::None;
@@ -649,14 +686,14 @@ impl PageState {
             return;
         }
         if edited {
-            self.typed_at[k] = Some(t);
+            self.typed_at = Some(t);
         }
         if keys.contains(&"Enter") {
-            self.typed_at[k] = None;
-            out.push(if k == 0 { Action::RelayEnter(text) } else { Action::PortEnter(text) });
-        } else if self.typed_at[k].is_some_and(|at| t - at >= TYPE_PAUSE) {
-            self.typed_at[k] = None;
-            out.push(if k == 0 { Action::RelayTyped(text) } else { Action::PortTyped(text) });
+            self.typed_at = None;
+            out.push(Action::PortEnter(text));
+        } else if self.typed_at.is_some_and(|at| t - at >= TYPE_PAUSE) {
+            self.typed_at = None;
+            out.push(Action::PortTyped(text));
         }
     }
 }
@@ -676,11 +713,15 @@ const FINN: u32 = 4;
 const JAKE: u32 = 5;
 const VELMA: u32 = 6;
 const RICK: u32 = 7;
-const NOTE_PICTURES: u32 = 8;
+/// Keep the portrait cache bounded and separate from patch notes.
+pub const FIGHTER_PICTURES: usize = 64;
+const NOTE_PICTURES: u32 = 8 + FIGHTER_PICTURES as u32;
 
 /// The launcher's page on the GPU.
 pub struct LauncherUi {
     painter: Painter,
+    #[cfg(feature = "custom-fighters")]
+    portraits: Vec<Option<std::sync::Arc<crate::element::LabAtlas>>>,
     fonts: Fonts,
     stars: [Vec<sky::Star>; 3],
     hand: bool,
@@ -702,7 +743,15 @@ impl LauncherUi {
     pub fn new(gpu: &Gpu) -> Result<LauncherUi> {
         let mut painter = Painter::new(gpu)?;
         painter.set_picture(WORDMARK, Some(sky::wordmark_texture(gpu)?.into()));
-        Ok(LauncherUi { hand: false, painter, fonts: Fonts::new()?, stars: sky::stars(), page: PageState::default() })
+        Ok(LauncherUi {
+            #[cfg(feature = "custom-fighters")]
+            portraits: Vec::new(),
+            hand: false,
+            painter,
+            fonts: Fonts::new()?,
+            stars: sky::stars(),
+            page: PageState::default(),
+        })
     }
 
     /// Background and full portraits from the imported store.
@@ -750,11 +799,10 @@ impl LauncherUi {
         self.page.note_scroll = 0.0;
     }
 
-    /// (the port's own) The Mods page opened over Home (`file`: the mod opened in it), or closed (None): a tool's
-    /// pictures, and a file dropped on the window.
-    pub fn open_mods(&mut self, open: Option<Option<String>>) {
-        self.page.mods = open.is_some();
-        self.page.mod_open = open.flatten();
+    /// Show or close the Mod Library and clear transient row interactions.
+    pub fn open_mods(&mut self, open: bool) {
+        self.page.remove_mod = None;
+        self.page.mods = open;
         self.page.mods_scroll = 0.0;
         self.page.drag = None;
         if self.page.mods {
@@ -764,18 +812,70 @@ impl LauncherUi {
         }
     }
 
+    #[cfg(feature = "custom-fighters")]
+    pub fn cosmetic_tab(&self) -> bool {
+        self.page.cosmetic_tab
+    }
+
+    #[cfg(feature = "custom-fighters")]
+    pub fn set_cosmetic_tab(&mut self, cosmetic: bool) {
+        self.page.cosmetic_tab = cosmetic;
+    }
+
+    #[cfg(feature = "custom-fighters")]
+    fn upload_portraits(&mut self, gpu: &Gpu, rows: &[FighterRow]) {
+        let count = rows.len().min(FIGHTER_PICTURES);
+        for i in count..self.portraits.len() {
+            self.painter.set_picture(8 + i as u32, None);
+        }
+        self.portraits.resize(count, None);
+        for (i, (old, row)) in self.portraits.iter_mut().zip(rows).enumerate() {
+            match (&old, &row.portrait) {
+                (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b) => continue,
+                (None, None) => continue,
+                _ => {}
+            }
+            let texture = row
+                .portrait
+                .as_ref()
+                .and_then(|p| paint::picture_texture(gpu, p.size[0], p.size[1], &p.pixels).ok().map(Into::into));
+            self.painter.set_picture(8 + i as u32, texture);
+            old.clone_from(&row.portrait);
+        }
+    }
+
     /// Whether the Mods page is open.
     pub fn mods_open(&self) -> bool {
         self.page.mods
     }
 
-    pub fn connections_open(&self) -> bool {
-        self.page.settings && self.page.tab == screens::ONLINE_TAB && self.page.connections
+    /// Whether the settings' Online page is open.
+    pub fn online_open(&self) -> bool {
+        self.page.settings && self.page.tab == screens::ONLINE_TAB
+    }
+
+    /// The Online page's box for a server's address open with `text` in it, or closed (a tool's pictures).
+    pub fn show_add_server(&mut self, text: Option<&str>) {
+        self.page.add_server = text.is_some();
+        self.page.server_box = text.unwrap_or_default().to_owned();
+        self.page.server_tried.clone_from(&self.page.server_box);
+    }
+
+    /// The Online page's test lines shown (a tool's pictures).
+    pub fn show_test_details(&mut self, on: bool) {
+        self.page.test_details = on;
     }
 
     /// The Online tab scrolled `px` down as the wheel would (a tool's pictures; its draw clamps it to the foot).
     pub fn scroll_online(&mut self, px: f32) {
         self.page.online_scroll = px;
+    }
+
+    /// The space check declined the full rebuild. Keep the confirmation open for a retry or Cancel.
+    pub fn rebuild_space_short(&mut self, message: String) {
+        self.page.settings = true;
+        self.page.confirm_rebuild = true;
+        self.page.rebuild_space = Some(message);
     }
 
     /// An overlay opened as a click would (a tool's pictures of each screen): the guide, the settings at `tab`
@@ -803,6 +903,9 @@ impl LauncherUi {
     ) -> Result<Vec<Action>> {
         let (size, s) = fit([target.desc.size[0], target.desc.size[1]]);
         let pointer = Pointer { at: pointer.at.map(|p| [p[0] / s, p[1] / s]), ..pointer };
+        if !self.page.mods {
+            self.page.remove_mod = None;
+        }
         if keys.contains(&"Escape") {
             self.page.escape(tree_fort_enabled());
         }
@@ -826,7 +929,6 @@ impl LauncherUi {
                 self.page.menu = false;
                 self.page.note = None;
                 self.page.mods = false;
-                self.page.mod_open = None;
                 self.page.drag = None;
             }
             if m.screen != Screen::Beta {
@@ -834,6 +936,12 @@ impl LauncherUi {
             }
             self.page.scroll = [0.0; 3];
             self.page.screen = m.screen;
+        }
+        #[cfg(feature = "custom-fighters")]
+        if self.page.mods {
+            self.upload_portraits(gpu, &m.fighters.rows);
+        } else if !self.portraits.is_empty() {
+            self.upload_portraits(gpu, &[]);
         }
         if self.painter.has_picture(HOME_PICTURE) && self.page.picture_at.is_none() && m.screen == Screen::Home {
             self.page.picture_at = Some(t);
@@ -916,20 +1024,18 @@ fn local_seconds() -> u64 {
 
 #[cfg(test)]
 mod navigation_tests {
-    use super::{Focus, PageState};
+    use super::{Focus, Gpu, HomeState, LauncherUi, Model, PageState, Pointer, Screen, Texture, tree_fort_enabled};
 
-    #[test]
-    fn play_hand_follows_the_live_part_of_the_split_button() {
-        use super::{Gpu, HomeState, LauncherUi, Model, Pointer, Screen, tree_fort_enabled};
+    fn launcher() -> Option<(Gpu, Texture, LauncherUi)> {
         use mvs_d3d::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
         use mvs_render::gpu::{TexDesc, TexKind, TexViews};
 
         if !tree_fort_enabled() {
-            return;
+            return None;
         }
         let Ok(gpu) = Gpu::new(None, false) else {
-            eprintln!("No GPU for the launcher cursor check");
-            return;
+            eprintln!("No GPU for the launcher navigation check");
+            return None;
         };
         let target = gpu
             .texture(
@@ -943,7 +1049,65 @@ mod navigation_tests {
                 &[],
             )
             .unwrap();
-        let mut ui = LauncherUi::new(&gpu).unwrap();
+        let ui = LauncherUi::new(&gpu).unwrap();
+        Some((gpu, target, ui))
+    }
+
+    #[test]
+    fn a_play_problem_can_be_retried_or_dismissed_even_with_an_update() {
+        let Some((gpu, target, mut ui)) = launcher() else { return };
+        let mut m = Model { screen: Screen::Home, ..Model::default() };
+        m.home.play_problem = Some(super::PlayProblem::Play(super::words::rebuild_space_short("60 MB", "147 MB")));
+        let mut click = |m: &Model, x, y| {
+            let at = Pointer { at: Some([x, y]), click: true, ..Pointer::default() };
+            ui.frame(&gpu, &target, m, at, &[], &[], 1.).unwrap()
+        };
+        assert_eq!(click(&m, 150., 560.), [super::Action::Play]);
+        assert_eq!(click(&m, 350., 239.), [super::Action::DismissPlayProblem]);
+
+        m.home.state = HomeState::Update;
+        m.home.play_problem = Some(super::PlayProblem::Play(super::words::game_not_started("test")));
+        assert_eq!(click(&m, 350., 239.), [super::Action::DismissPlayProblem]);
+        assert_eq!(click(&m, 90., 460.), [super::Action::PlayNow]);
+
+        m.home.update_problem = Some("offline".to_owned());
+        m.home.check_failed = true;
+        m.home.check_updates = Some(true);
+        assert_eq!(click(&m, 90., 460.), [super::Action::PlayNow]);
+        assert_eq!(click(&m, 350., 239.), [super::Action::DismissPlayProblem]);
+        m.home.play_problem = None;
+        assert_eq!(click(&m, 90., 460.), [super::Action::CheckUpdates]);
+        assert_eq!(click(&m, 350., 239.), [super::Action::DismissUpdateProblem]);
+    }
+
+    #[test]
+    fn a_full_rebuild_short_on_space_keeps_the_confirmation_and_play_stays_available() {
+        let Some((gpu, target, mut ui)) = launcher() else { return };
+        let mut m = Model { screen: Screen::Home, ..Model::default() };
+        m.home.can_rebuild = true;
+        m.settings.can_rebuild = true;
+        ui.open(false, Some(1), false, false);
+        ui.frame(&gpu, &target, &m, Pointer::default(), &[], &[], 0.).unwrap();
+        let click = |ui: &mut LauncherUi, x, y, t| {
+            let at = Pointer { at: Some([x, y]), click: true, ..Pointer::default() };
+            ui.frame(&gpu, &target, &m, at, &[], &[], t).unwrap()
+        };
+        assert!(click(&mut ui, 410., 550., 1.).is_empty());
+        assert_eq!(click(&mut ui, 990., 550., 2.), [super::Action::Rebuild]);
+        ui.rebuild_space_short(super::words::rebuild_space_short("1.2 GB", "8.0 GB"));
+        assert!(ui.page.settings && ui.page.confirm_rebuild && ui.page.rebuild_space.is_some());
+        assert_eq!(click(&mut ui, 990., 550., 3.), [super::Action::Rebuild]);
+        ui.rebuild_space_short(super::words::rebuild_space_short("1.2 GB", "8.0 GB"));
+        assert!(click(&mut ui, 410., 550., 4.).is_empty());
+        assert!(!ui.page.confirm_rebuild);
+        assert!(click(&mut ui, 80., 70., 5.).is_empty());
+        ui.frame(&gpu, &target, &m, Pointer::default(), &[], &[], 5.1).unwrap();
+        assert_eq!(click(&mut ui, 150., 560., 6.), [super::Action::Play]);
+    }
+
+    #[test]
+    fn play_hand_follows_the_live_part_of_the_split_button() {
+        let Some((gpu, target, mut ui)) = launcher() else { return };
         let mut m = Model { screen: Screen::Home, ..Model::default() };
         for (state, x, hand) in [
             (HomeState::Ready, 150., true),
@@ -959,26 +1123,164 @@ mod navigation_tests {
         }
     }
 
+    #[cfg(feature = "custom-fighters")]
+    #[test]
+    fn fighter_controls_wait_for_the_check_and_ask_before_removing() {
+        use super::{Action::Fighters, FighterAction as A, FighterRow};
+
+        let Some((gpu, target, mut ui)) = launcher() else { return };
+        let mut m = Model { screen: Screen::Home, ..Model::default() };
+        ui.open_mods(true);
+        ui.frame(&gpu, &target, &m, Pointer::default(), &[], &[], 0.).unwrap();
+        let mut click = |m: &Model, x, y| {
+            let at = Pointer { at: Some([x, y]), click: true, ..Pointer::default() };
+            ui.frame(&gpu, &target, m, at, &[], &[], 1.).unwrap()
+        };
+        assert_eq!(click(&m, 1030., 213.), [Fighters(A::Master)]);
+        assert_eq!(click(&m, 1000., 96.), [super::Action::OpenModsFolder]);
+        assert!(click(&m, 800., 96.).is_empty());
+        m.fighters.checking = true;
+        assert_eq!(click(&m, 1000., 96.), [super::Action::OpenModsFolder]);
+        m.fighters.checking = false;
+        m.fighters.on = true;
+        let id = String::from("mod.test.launcher");
+        m.fighters.rows.push(FighterRow {
+            managed: true,
+            id: id.clone(),
+            portrait: None,
+            name: "Example".into(),
+            creator: String::new(),
+            page: String::new(),
+            version: 1,
+            on: true,
+        });
+        // At this width the online and recording notice takes two lines.
+        let row = 330.;
+        m.fighters.on = false;
+        assert!(click(&m, 1030., row).is_empty());
+        m.fighters.on = true;
+        assert_eq!(click(&m, 1030., row), [Fighters(A::Toggle(id.clone()))]);
+        assert!(click(&m, 945., row).is_empty());
+        assert_eq!(click(&m, 410., row + 81.), [Fighters(A::Remove(id))]);
+    }
+
+    #[cfg(feature = "custom-fighters")]
+    #[test]
+    fn paused_cosmetics_keep_their_selection_and_only_failures_offer_a_fallback() {
+        use super::{
+            Action,
+            mods::{Applied, ModRow},
+        };
+        let Some((gpu, target, mut ui)) = launcher() else { return };
+        let mut m = Model { screen: Screen::Home, ..Model::default() };
+        m.mods.rows.push(ModRow { file: "a.pak".into(), on: true, ..Default::default() });
+        m.mods.applied = Applied::Pending;
+        ui.open_mods(true);
+        ui.set_cosmetic_tab(true);
+        ui.frame(&gpu, &target, &m, Pointer::default(), &[], &[], 0.).unwrap();
+        let mut click = |m: &Model, x, y| {
+            let p = Pointer { at: Some([x, y]), click: true, ..Pointer::default() };
+            ui.frame(&gpu, &target, m, p, &[], &[], 1.).unwrap()
+        };
+        assert!(click(&m, 1030., 310.).is_empty());
+        assert!(click(&m, 1000., 619.).is_empty());
+        m.mods.use_mods = true;
+        assert_eq!(click(&m, 1030., 310.), [Action::ToggleMod("a.pak".into())]);
+        m.mods.applied = Applied::Failed("test".into());
+        assert_eq!(click(&m, 1000., 619.), [Action::PlayWithoutMods]);
+    }
+
+    #[cfg(feature = "custom-fighters")]
+    #[test]
+    fn cosmetic_clicks_stay_in_the_list_and_drag_reorders() {
+        use super::{Action, mods::ModRow};
+        let Some((gpu, target, mut ui)) = launcher() else { return };
+        let mut m = Model { screen: Screen::Home, ..Model::default() };
+        m.mods.use_mods = true;
+        m.mods.rows = ["a.pak", "b.pak"]
+            .into_iter()
+            .map(|name| ModRow { file: name.into(), name: name.into(), on: true, ..Default::default() })
+            .collect();
+        ui.open_mods(true);
+        ui.set_cosmetic_tab(true);
+        ui.frame(&gpu, &target, &m, Pointer::default(), &[], &[], 0.).unwrap();
+        let click = |ui: &mut LauncherUi, x, y| {
+            let p = Pointer { at: Some([x, y]), click: true, ..Pointer::default() };
+            ui.frame(&gpu, &target, &m, p, &[], &[], 1.).unwrap()
+        };
+        assert_eq!(click(&mut ui, 1030., 213.), [Action::ToggleUseMods]);
+        assert_eq!(click(&mut ui, 1030., 310.), [Action::ToggleMod("a.pak".into())]);
+        assert!(click(&mut ui, 945., 310.).is_empty());
+        assert_eq!(ui.page.remove_mod.as_deref(), Some("a.pak"));
+        assert_eq!(click(&mut ui, 410., 391.), [Action::RemoveMod("a.pak".into())]);
+        assert!(click(&mut ui, 500., 310.).is_empty());
+        assert!(ui.mods_open() && ui.cosmetic_tab());
+        assert_eq!(click(&mut ui, 1030., 310.), [Action::ToggleMod("a.pak".into())]);
+        for (down, y) in [(true, 310.), (true, 405.), (false, 405.)] {
+            let p = Pointer { at: Some([500., y]), down, click: !down, ..Pointer::default() };
+            let actions = ui.frame(&gpu, &target, &m, p, &[], &[], 1.).unwrap();
+            if !down {
+                assert_eq!(actions, [Action::MoveMod("a.pak".into(), 1)]);
+            }
+        }
+    }
+
+    #[cfg(feature = "custom-fighters")]
+    #[test]
+    fn library_tabs_open_the_active_folder_and_reset_scroll() {
+        use super::Action;
+        let Some((gpu, target, mut ui)) = launcher() else { return };
+        let m = Model { screen: Screen::Home, ..Model::default() };
+        ui.open_mods(true);
+        ui.frame(&gpu, &target, &m, Pointer::default(), &[], &[], 0.).unwrap();
+        let click = |ui: &mut LauncherUi, x, y| {
+            let p = Pointer { at: Some([x, y]), click: true, ..Pointer::default() };
+            ui.frame(&gpu, &target, &m, p, &[], &[], 1.).unwrap()
+        };
+        assert_eq!(click(&mut ui, 1000., 96.), [Action::OpenModsFolder]);
+        ui.page.mods_scroll = 140.;
+        assert!(click(&mut ui, 850., 152.).is_empty());
+        assert!(ui.cosmetic_tab());
+        assert_eq!(ui.page.mods_scroll, 0.);
+        assert_eq!(click(&mut ui, 1000., 96.), [Action::OpenModsFolder]);
+        assert_eq!(click(&mut ui, 800., 96.), [Action::BrowseMods]);
+        assert_eq!(click(&mut ui, 80., 295.), [Action::ModdingGuide]);
+        ui.open_mods(false);
+        ui.open_mods(true);
+        assert!(ui.cosmetic_tab());
+        assert!(click(&mut ui, 510., 152.).is_empty());
+        assert!(!ui.cosmetic_tab());
+        assert_eq!(click(&mut ui, 80., 295.), [Action::ModdingGuide]);
+        assert!(click(&mut ui, 800., 96.).is_empty());
+        assert_eq!(click(&mut ui, 1000., 96.), [Action::OpenModsFolder]);
+    }
+
     #[test]
     fn escape_cancels_the_prompt_before_leaving_settings() {
         let mut st = PageState { settings: true, confirm_rebuild: true, ..Default::default() };
         st.escape(true);
         assert!(st.settings && !st.confirm_rebuild);
-        st.edit_server = true;
-        st.focus = Focus::Relay;
+        st.add_server = true;
+        st.focus = Focus::Server;
         st.escape(true);
-        assert!(st.settings && !st.edit_server && st.focus == Focus::None);
+        assert!(st.settings && !st.add_server && st.focus == Focus::None);
         st.escape(true);
         assert!(!st.settings);
     }
 
     #[test]
-    fn escape_returns_to_the_previous_mod_row() {
-        let mut st =
-            PageState { mods: true, library_scroll: 275., mod_open: Some("example".into()), ..Default::default() };
+    #[cfg(feature = "custom-fighters")]
+    fn escape_cancels_fighter_removal_before_closing_mods() {
+        let mut st = PageState { mods: true, remove_mod: Some("example".into()), ..Default::default() };
         st.escape(true);
-        assert!(st.mods && st.mod_open.is_none());
-        assert_eq!(st.mods_scroll, 275.);
+        assert!(st.mods && st.remove_mod.is_none());
+        st.escape(true);
+        assert!(!st.mods);
+    }
+
+    #[test]
+    fn escape_closes_the_mod_list() {
+        let mut st = PageState { mods: true, ..Default::default() };
         st.escape(true);
         assert!(!st.mods);
     }

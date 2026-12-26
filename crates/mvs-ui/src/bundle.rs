@@ -35,6 +35,9 @@ pub struct Bundle {
     /// Each ported character's CharacterSelectPortraitMaterial by the port's character name (the hud bundle).
     pub portraits: IndexMap<String, String>,
     pub skin_portraits: IndexMap<String, String>,
+    /// The active packages' HUD bindings for the match, by fighter key.
+    #[cfg(feature = "custom-fighters")]
+    pub package_hud: IndexMap<String, crate::hud::PackageHud>,
     /// The Game target's strings the graphs set at run time, by key.
     pub texts: IndexMap<String, String>,
     /// The UI materials a brush or a graph names: the bundle's name -> the material's object path.
@@ -451,6 +454,10 @@ pub struct FighterInfo {
     /// The perk page's lists by EPerkCategory and the RecommendedPerkDatas, as perk ids.
     #[serde(default)]
     pub perks: Option<FighterPerks>,
+    /// Local package choices. Never loaded into the shared menu bundle.
+    #[cfg(feature = "custom-fighters")]
+    #[serde(skip)]
+    pub signatures: Vec<PerkInfo>,
     /// ArcadeProgressCharacterIconTexture (a soft texture of the bundle).
     #[serde(default)]
     pub arcade_icon: Option<String>,
@@ -567,6 +574,13 @@ pub struct RosterEntry {
     pub background_color: Value,
 }
 
+impl RosterEntry {
+    /// Whether this is a player's own fighter without a picture for its tile.
+    pub fn unpictured(&self) -> bool {
+        mvs_data::is_package_key(&self.portrait) && self.collections_portrait.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClassInfo {
@@ -607,6 +621,9 @@ pub struct MapData {
     /// (the port's own) A shipped layout's map (`Bundle::add_custom_maps`): the Custom tag on its tile.
     #[serde(skip)]
     pub custom: bool,
+    /// (the port's own) A shipped layout's map that is a variant of its base's: a tab of the base's card.
+    #[serde(skip)]
+    pub variant: Option<mvs_stage::Variant>,
     /// (the port's own) A shipped layout's map: the entry of its base map's picture, which its own picture
     /// (`texture`, `mvs_render::map_pictures::name`) draws until its shot is made.
     #[serde(skip)]
@@ -1057,13 +1074,17 @@ impl Bundle {
             let side = mvs_render::map_pictures::SIZE;
             let info = TextureInfo { path: None, image: Some(picture.clone()), w: side, h: side, mips: 1, ..base_info };
             let data = MapData {
-                display_name: crate::menu::custom_text::custom_map_name(&l.key).to_string(),
+                display_name: match l.variant {
+                    Some(v) => crate::menu::custom_text::variant_map_name(&base.display_name, v),
+                    None => crate::menu::custom_text::custom_map_name(&l.key).to_string(),
+                },
                 experimental: false,
                 level: level.clone(),
                 levels: vec![level.clone()],
                 rotations: base.rotations.iter().filter(|r| r.starts_with("Custom")).cloned().collect(),
                 slug: name.clone(),
                 custom: true,
+                variant: l.variant,
                 base_picture: self.textures.get(&base.texture).map_or_else(String::new, |t| t.entry().to_string()),
                 texture: picture.clone(),
                 own_weather: crate::menu::weather::map_own(l.time.as_deref(), l.sky.as_deref()),
@@ -1208,6 +1229,8 @@ impl Bundle {
             textures: r.textures,
             portraits: r.portraits,
             skin_portraits: IndexMap::new(),
+            #[cfg(feature = "custom-fighters")]
+            package_hud: IndexMap::new(),
             texts: r.texts,
             input_icons: r.input_icons,
             hud_soft_textures: if menu.is_none() { r.soft_textures } else { Vec::new() },

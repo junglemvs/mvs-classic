@@ -68,7 +68,7 @@ const PERK_CATEGORY: [&str; 4] = ["Offense", "Defense", "Utility", "CharacterSpe
 // The texts the graphs set (Game.locres keys of the classes' EX_TextConst, namespace "").
 /// UI_Perks_Sublist: "offense", "defense", "utility", "signature" and "No {category} perks available for this
 /// character yet."
-const T_CATEGORY: [&str; 4] = [
+pub(super) const T_CATEGORY: [&str; 4] = [
     "5EA9FDBC463F44C8B3F719930B936C95",
     "802A5E1F4EFF4A72D99E75BF5DD7B185",
     "FE96651842C90BDABE82BB950CB034AC",
@@ -92,8 +92,8 @@ const T_SLOT_STACKED: &str = "F6AF33AA473D72F2C829508175D10A2C";
 /// UI_Perks_AddButton: "Train a new Perk".
 const T_TRAIN: &str = "3A1AB2194598992703699B91B34502F6";
 /// UI_TooltipPerkDescription: "STACKED!", "On Stacked".
-const T_STACKED: &str = "28B9CF544DE730AAFE1D4C9E8DAD5162";
-const T_ON_STACKED: &str = "21F90CC147FCDEBFC30E64A77F6255F3";
+pub(super) const T_STACKED: &str = "28B9CF544DE730AAFE1D4C9E8DAD5162";
+pub(super) const T_ON_STACKED: &str = "21F90CC147FCDEBFC30E64A77F6255F3";
 /// UI_TooltipPerk_v2: "Perk".
 const T_PERK: &str = "D6091ECB444C801A645C7E8FE418A40A";
 
@@ -161,8 +161,25 @@ impl Perk {
 /// The PerkData `id` of the menu bundle (None: no id, or one the bundle lacks).
 pub fn perk_data(view: &MenuView, id: Option<&str>) -> Option<Perk> {
     let id = id?;
-    let info = view.bundle.menu.as_ref()?.perks.get(id)?;
+    let info = perk_info(view, id)?;
     Some(Perk { id: id.to_string(), info: info.clone() })
+}
+
+pub(crate) fn perk_info<'a>(view: &'a MenuView, id: &str) -> Option<&'a PerkInfo> {
+    #[cfg(feature = "custom-fighters")]
+    if id.contains('#') {
+        return crate::menu::custom_content::perk_by_slug(view, id);
+    }
+    view.bundle.menu.as_ref()?.perks.get(id)
+}
+
+pub(crate) fn perk_slug<'a>(view: &'a MenuView, slug: &str) -> Option<&'a PerkInfo> {
+    #[cfg(feature = "custom-fighters")]
+    {
+        crate::menu::custom_content::perk_by_slug(view, slug)
+    }
+    #[cfg(not(feature = "custom-fighters"))]
+    view.bundle.menu.as_ref()?.perks.values().find(|p| p.slug == slug)
 }
 
 fn perks_of(view: &MenuView, ids: &[Option<String>]) -> Vec<Option<Perk>> {
@@ -1294,11 +1311,13 @@ impl PerksSublist {
         let l = Self::list(cx);
         let c = ctx.to_string();
         run_on::<GridItemList>(cx, l, move |list, cx| list.update_context(cx, &c));
+        let p = self.player_index;
         for (w, _) in self.items.clone() {
             let i = PerkItem::interactor(cx, w);
             if let Some(s) = ist(cx, i) {
-                s.player_index = self.player_index;
+                s.player_index = p;
             }
+            on_item(cx, w, move |it, _| it.player_index = p);
         }
     }
 
@@ -2304,6 +2323,33 @@ impl PerksEquipper {
         self.update_appearance(cx);
     }
 
+    /// (The port's own, a player's request.) A team-mate's perk clicked in the ally preview (`item` its tile):
+    /// equipped as a list's tile is, in the current slot. A signature perk goes in its own slot; a general one
+    /// clicked with the signature slot current goes in the first empty general slot, else the first. Nothing for a
+    /// perk already equipped or one the fighter's lists do not have.
+    pub fn equip_ally_perk(&mut self, cx: &mut Cx<'_>, perk: &Perk, item: WidgetId) {
+        let me = cx.w;
+        if !cx.view.visible_in_hierarchy(me)
+            || self.is_busy(cx)
+            || !self.lists.iter().flatten().any(|id| *id == perk.id)
+            || !self.can_equip(cx, perk)
+        {
+            return;
+        }
+        let slot = if perk.category() == SIGNATURE {
+            0
+        } else if self.current_slot == 0 {
+            (1..SLOTS).find(|&i| self.slots[i].is_none()).unwrap_or(1) as i32
+        } else {
+            self.current_slot
+        };
+        if slot != self.current_slot {
+            self.set_current_slot(cx, slot, false);
+        }
+        let ev = PerkEvent { player: self.player_index, perk: perk.clone(), item };
+        self.equip_perk(cx, &ev, slot);
+    }
+
     /// Clear @20527.
     pub fn clear(&mut self, cx: &mut Cx<'_>) {
         if self.is_busy(cx) {
@@ -2428,10 +2474,14 @@ impl PerksEquipper {
                 s.player_index = self.player_index;
             }
         }
-        let c = ctx.to_string();
-        Self::on_lists(cx, move |l, cx| l.update_context(cx, &c));
+        // the lists take the page's Player Index here too: PreConstruct ran before the owner set it
         let c = ctx.to_string();
         let p = self.player_index;
+        Self::on_lists(cx, move |l, cx| {
+            l.player_index = p;
+            l.update_context(cx, &c);
+        });
+        let c = ctx.to_string();
         Self::on_loadout(cx, move |l, cx| l.update_context(cx, &c, p));
     }
 

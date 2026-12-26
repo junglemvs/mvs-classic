@@ -12,6 +12,7 @@
 //!
 //! Deviation: no Account tab in the settings (the Online tab: online.rs), no stats export.
 
+pub(crate) mod folders;
 mod fort;
 pub mod game;
 pub mod host;
@@ -31,8 +32,8 @@ use mvs_ui::launcher::import_view::{
 };
 use mvs_ui::launcher::notes::PICTURES;
 use mvs_ui::launcher::{
-    Action, Build, CrashNotice, HomeState, LauncherUi, LogLine, Model, Phase, PhaseState, Screen, Source, Tone,
-    clock_at, clock_now, words as w,
+    Action, Build, CrashNotice, HomeState, LauncherUi, LogLine, Model, Phase, PhaseState, PlayProblem, Screen, Source,
+    Tone, clock_at, clock_now, words as w,
 };
 
 use crate::Result;
@@ -83,6 +84,54 @@ enum Then {
     Nothing,
 }
 
+/// Setup has its own retry screen. A rebuild leaves Play available, and mods have a separate fallback.
+#[derive(Clone, Copy)]
+enum FailedRun {
+    Build { setup: bool, then_play: bool },
+    Mods,
+}
+
+impl FailedRun {
+    fn show(self, m: &mut Model, message: &str) {
+        match self {
+            Self::Build { setup: true, .. } => {
+                m.build.stopped = Some(message.to_owned());
+                m.build.left.clear();
+            }
+            Self::Build { setup: false, then_play } => {
+                m.home.play_problem = Some(if then_play {
+                    PlayProblem::Play(message.to_owned())
+                } else {
+                    PlayProblem::Rebuild(message.to_owned())
+                });
+            }
+            Self::Mods => {}
+        }
+    }
+}
+
+/// Play and a cold invitation both check the store first, then the cosmetic layer built over that store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayStep {
+    Setup,
+    Rebuild,
+    ApplyMods,
+    Start,
+}
+
+fn play_step(state: Option<&ImportState>, mods_pending: bool) -> PlayStep {
+    let Some(s) = state.filter(|s| s.setup) else { return PlayStep::Setup };
+    if s.new_build || !s.stale.is_empty() {
+        PlayStep::Rebuild
+    } else if !s.current {
+        PlayStep::Setup
+    } else if mods_pending {
+        PlayStep::ApplyMods
+    } else {
+        PlayStep::Start
+    }
+}
+
 /// An op of the worker waiting for its answer.
 #[derive(Debug)]
 enum Ask {
@@ -123,6 +172,8 @@ pub struct Launcher {
     found: Vec<SourceInfo>,
     /// The boot's route waits for the splash's least time.
     boot: Option<Then>,
+    /// Checked invitation, kept through setup, rebuilds and retries until a game takes it.
+    join: Option<String>,
     /// The game started from PLAY, while it runs (launcher.ts `game`).
     game: Option<Game>,
     picture: Picture,
@@ -136,7 +187,7 @@ pub struct Launcher {
     note_picture_loads: Vec<Receiver<NotePicture>>,
     /// The pointer's left button last frame.
     was_down: bool,
-    /// The Online tab's look at a typed relay address and online.json's values.
+    /// The Online page: the servers' pings, and online.json's values.
     online: Box<online::OnlineTab>,
     update: Updater,
     /// The launcher's own view of the update (launcher.ts `update`): the check at the start is not answered yet
@@ -148,6 +199,10 @@ pub struct Launcher {
     update_note: String,
     /// (the port's own) The mods folder and its list.
     mods: mods::Mods,
+    #[cfg(feature = "custom-fighters")]
+    fighters: crate::packages::install::Library,
+    #[cfg(feature = "custom-fighters")]
+    drops: mods::Drops,
     /// The paks the last apply that ended well was built from, and the ones of the apply going on (file, size,
     /// time): Play starts the game on a layer built from the paks as they are now even when the state still calls it
     /// stale (a mod whose files all failed), so Play never applies in a loop; any change since applies again.
@@ -239,6 +294,7 @@ impl Launcher {
             chosen: None,
             found: Vec::new(),
             boot: None,
+            join: None,
             game: None,
             picture: Picture::None,
             picture_load: None,
@@ -254,17 +310,16 @@ impl Launcher {
             update_asked: false,
             update_note: String::new(),
             mods: mods::Mods::new(&host.data),
+            #[cfg(feature = "custom-fighters")]
+            fighters: crate::packages::install::Library::open(&host.data),
+            #[cfg(feature = "custom-fighters")]
+            drops: mods::Drops::default(),
             mods_built: None,
             mods_applying: None,
             game_mods_on: false,
         };
-        if l.showcase
-            && host.settings.online.relay.is_none()
-            && host.settings.online.relay_on != Some(false)
-            && !l.game_running(host)
-        {
-            l.online.check_regions(true);
-        }
+        #[cfg(feature = "custom-fighters")]
+        l.ui.set_cosmetic_tab(host.settings.launcher.cosmetic_tab);
         host.window.accept_drops();
         l.mods.read_report(&Self::store(host));
         l.log(w::LAUNCHER_OPENED, Tone::Plain, w::EM_STARTED);
@@ -367,8 +422,7 @@ impl Launcher {
 
     /// Whether the game can open now: setup done, the store current, no run (setup.ts storeReady).
     fn ready(&self) -> bool {
-        self.run.is_none()
-            && self.state.as_ref().is_some_and(|s| s.setup && s.stale.is_empty() && !s.new_build && s.current)
+        self.run.is_none() && play_step(self.state.as_ref(), false) == PlayStep::Start
     }
 
     // -----------------------------------------------------------------------------------------------------------
@@ -552,11 +606,7 @@ impl Launcher {
     /// (its store's packs are open: window.ts gameRunning), nor on `--store`'s store.
     fn start_run(&mut self, host: &mut Host, setup: bool, then_play: bool, force: bool) {
         // (one run at a time: setup.ts startImport)
-        if self.run.is_some() {
-            return;
-        }
-        if self.game_running(host) {
-            self.log(w::GAME_RUNNING, Tone::Warn, "");
+        if self.run.is_some() || self.existing_game(host, false) {
             return;
         }
         if host.store.is_some() {
@@ -568,10 +618,19 @@ impl Launcher {
         if !setup && let Some(s) = &self.state {
             let all = force || s.new_build;
             if let Some((free, need)) = setup_os::rebuild_short(&root, &s.stale, all) {
-                self.log(&w::rebuild_space_short(&w::gb(free), &w::gb(need)), Tone::Bad, "");
+                let message = w::rebuild_space_short(&w::size(free), &w::size(need));
+                if force && fort::enabled() {
+                    // Game files asked for a full rebuild. The current store can still be playable.
+                    self.log(&message, Tone::Bad, "");
+                    self.ui.rebuild_space_short(message);
+                } else {
+                    let problem = if then_play { PlayProblem::Play(message) } else { PlayProblem::Rebuild(message) };
+                    self.play_failed(host, problem);
+                }
                 return;
             }
         }
+        self.m.home.play_problem = None;
         self.ui.set_picture(None);
         self.picture = Picture::None;
         self.picture_load = None;
@@ -621,7 +680,7 @@ impl Launcher {
                 if setup {
                     self.m.screen = Screen::Build;
                 }
-                self.stopped(host, setup, &w::not_started(&e.to_string()));
+                self.stopped(host, FailedRun::Build { setup, then_play }, &w::not_started(&e.to_string()));
             }
         }
     }
@@ -694,7 +753,7 @@ impl Launcher {
                     self.mods_applying = None;
                     let why = w::say(say);
                     self.mods.failed = Some(why.clone());
-                    self.stopped(host, false, &w::mods_failed(&why));
+                    self.stopped(host, FailedRun::Mods, &w::mods_failed(&why));
                     return;
                 }
                 ImportEvent::Done { kinds } => {
@@ -713,13 +772,13 @@ impl Launcher {
                     return;
                 }
                 ImportEvent::Failed { say } => {
-                    let setup = self.run.take().is_some_and(|(_, v)| v.setup);
-                    self.stopped(host, setup, &w::stopped(&w::say(say)));
+                    let run = FailedRun::Build { setup: view.setup, then_play: view.then_play };
+                    self.stopped(host, run, &w::stopped(&w::say(say)));
                     return;
                 }
                 ImportEvent::Cancelled => {
-                    let setup = self.run.take().is_some_and(|(_, v)| v.setup);
-                    self.stopped(host, setup, w::CANCELLED);
+                    let run = FailedRun::Build { setup: view.setup, then_play: view.then_play };
+                    self.stopped(host, run, w::CANCELLED);
                     return;
                 }
                 _ => {}
@@ -728,23 +787,28 @@ impl Launcher {
         self.draw_run();
     }
 
-    /// A run that stopped (launcher.ts runStopped): setup's step shows why, Home goes back to its state.
-    fn stopped(&mut self, host: &mut Host, setup: bool, message: &str) {
+    /// A run that stopped (launcher.ts runStopped). Refresh the store's state before another Play.
+    fn stopped(&mut self, host: &mut Host, run: FailedRun, message: &str) {
         self.log(message, Tone::Warn, "");
         self.run = None;
         if self.picture == Picture::Failed {
             self.picture = Picture::None;
         }
-        if setup {
-            self.m.build.stopped = Some(message.to_string());
-            self.m.build.left.clear();
-        } else {
+        run.show(&mut self.m, message);
+        if !matches!(run, FailedRun::Build { setup: true, .. }) {
             self.ask_state(host, Then::Home);
         }
     }
 
     // -----------------------------------------------------------------------------------------------------------
     // Home
+
+    /// Play can fail before Home has appeared, for instance on a shortcut's `--play`.
+    fn play_failed(&mut self, host: &mut Host, problem: PlayProblem) {
+        self.log(problem.message(), Tone::Bad, "");
+        self.m.home.play_problem = Some(problem);
+        self.home(host);
+    }
 
     /// Home with its state (launcher.ts home, homeState).
     fn home(&mut self, host: &mut Host) {
@@ -777,17 +841,18 @@ impl Launcher {
         h.progress_label = w::downloading(&version);
         let stale = !s.stale.is_empty() || s.new_build;
         h.status = match h.state {
+            HomeState::Ready if matches!(h.play_problem, Some(PlayProblem::Play(_))) => {
+                (Tone::Bad, w::TRY_AGAIN.into(), String::new())
+            }
             HomeState::Ready if stale => (
                 Tone::Warn,
                 w::READY.into(),
                 if s.new_build { w::REBUILT_FIRST.into() } else { w::parts_rebuilt_first(s.stale.len()) },
             ),
             // Deviation: no version after "Ready to play" (launcher.ts's status line).
-            HomeState::Ready if mods_pending && self.update_note.is_empty() => (
-                Tone::Plain,
-                w::READY_TO_PLAY.into(),
-                if fort::enabled() { w::MOD_NEXT } else { w::MODS_PENDING }.into(),
-            ),
+            HomeState::Ready if mods_pending && self.update_note.is_empty() => {
+                (Tone::Plain, w::READY_TO_PLAY.into(), w::MOD_NEXT.into())
+            }
             HomeState::Ready => (Tone::Plain, w::READY_TO_PLAY.into(), self.update_note.clone()),
             HomeState::Rebuild if let Some(names) = &applying => {
                 (Tone::Warn, w::APPLYING_STATUS.into(), w::applying(names))
@@ -953,34 +1018,69 @@ impl Launcher {
         }
     }
 
+    /// Check again at the start of each worker. Another game can open between Play and the rebuild or mod apply.
+    fn existing_game(&mut self, host: &mut Host, raise: bool) -> bool {
+        if let Some(game) = &self.game {
+            if raise {
+                game.bring_forward();
+            } else {
+                self.log(w::GAME_RUNNING, Tone::Warn, "");
+            }
+            return true;
+        }
+        if self.join.is_some() && link::import_running(&Self::store(host)) {
+            self.play_failed(host, PlayProblem::Play(w::LINK_NOT_READY.to_owned()));
+            return true;
+        }
+        let Some(pid) = crate::online::link::running_game(&host.data) else { return false };
+        if let Some(code) = &self.join {
+            if self.online.testing() {
+                self.boot = Some(Then::Ended { then_play: true });
+                self.home(host);
+            } else {
+                match link::hand_over(&mut link::RealOs, &host.data, code) {
+                    Ok(_) => self.join = None,
+                    Err(why) => self.play_failed(host, PlayProblem::Play(why)),
+                }
+            }
+        } else if raise && let Some(pid) = pid {
+            game::raise(pid);
+        } else {
+            self.log(w::GAME_RUNNING, Tone::Warn, "");
+        }
+        true
+    }
+
     /// Play (launcher.ts play, window.ts openGame): the game's program started on the store and Home showing it
     /// running; while it runs, its window brought forward. Not ready: the screen the state asks. True when the game
     /// started.
     fn play(&mut self, host: &mut Host) -> bool {
-        if let Some(g) = &self.game {
-            g.bring_forward();
+        if self.run.is_some() || self.existing_game(host, true) {
             return false;
         }
-        // (a game this launcher did not start, a join link's, holds the data folder: its window forward)
-        if let Some(pid) = crate::online::link::running_game(&host.data) {
-            match pid {
-                Some(pid) => game::raise(pid),
-                None => self.log(w::GAME_RUNNING, Tone::Warn, ""),
+        if self.join.is_some() && self.online.testing() {
+            self.boot = Some(Then::Ended { then_play: true });
+            self.home(host);
+            return false;
+        }
+        self.m.home.play_problem = None;
+        match play_step(self.state.as_ref(), self.mods_pending(host)) {
+            PlayStep::Setup => {
+                self.log(w::NOT_READY, Tone::Warn, "");
+                self.ask_state(host, Then::Route);
+                return false;
             }
-            return false;
+            PlayStep::Rebuild => {
+                self.start_run(host, false, true, false);
+                return false;
+            }
+            PlayStep::ApplyMods => {
+                self.start_mods(host);
+                return false;
+            }
+            PlayStep::Start => {}
         }
-        if !self.ready() {
-            self.log(w::NOT_READY, Tone::Warn, "");
-            self.ask_state(host, Then::Route);
-            return false;
-        }
-        // (the port's own) the mods on are the layer's, else it is built first and Play goes on after it: the game
-        // never starts silently on a layer of other mods
-        if self.mods_pending(host) {
-            self.start_mods(host, true);
-            return false;
-        }
-        match Game::start(&host.game, &Self::store(host)) {
+        match Game::start(&host.game, &Self::store(host), &mut self.join) {
             Ok(g) => {
                 self.game = Some(g);
                 self.game_mods_on = !self.mods.paks().0.is_empty();
@@ -991,7 +1091,7 @@ impl Launcher {
             }
             Err(e) => {
                 let why = format!("{}: {e}", host.game.exe.display());
-                self.log(&w::game_not_started(&why), Tone::Warn, "");
+                self.play_failed(host, PlayProblem::Play(w::game_not_started(&why)));
                 false
             }
         }
@@ -1012,14 +1112,10 @@ impl Launcher {
     }
 
     /// (the port's own) The mod layer built by the worker's `mods` op, of the mods on (none takes the layer out);
-    /// Home shows it as a rebuild with the mods' names, and Play goes on after it when `then_play`. Not while the
+    /// Home shows it as a rebuild with the mods' names, and Play continues on success. Not while the
     /// game runs (it holds the store's packs). `--store`'s store takes its layer as the data root's would.
-    fn start_mods(&mut self, host: &mut Host, then_play: bool) {
-        if self.run.is_some() {
-            return;
-        }
-        if self.game_running(host) {
-            self.log(w::GAME_RUNNING, Tone::Warn, "");
+    fn start_mods(&mut self, host: &mut Host) {
+        if self.run.is_some() || self.existing_game(host, false) {
             return;
         }
         let (paks, names) = self.mods.paks();
@@ -1027,9 +1123,14 @@ impl Launcher {
         self.mods.failed = None;
         self.mods_applying = Some(mods::stamp(&paks));
         self.log(&w::applying(&names), Tone::Plain, w::MODS);
-        let view = ImportView::mods(names, then_play, Some(root.clone()), self.now());
-        let req =
-            ImportRequest { data_root: root, then_play, mods: paks, store: host.store.clone(), ..Default::default() };
+        let view = ImportView::mods(names, true, Some(root.clone()), self.now());
+        let req = ImportRequest {
+            data_root: root,
+            then_play: true,
+            mods: paks,
+            store: host.store.clone(),
+            ..Default::default()
+        };
         self.m.build = Build::default();
         match Worker::start(WorkerOp::Mods, &req) {
             Ok(wk) => {
@@ -1039,7 +1140,7 @@ impl Launcher {
             }
             Err(e) => {
                 self.mods.failed = Some(e.to_string());
-                self.stopped(host, false, &w::not_started(&e.to_string()));
+                self.stopped(host, FailedRun::Mods, &w::not_started(&e.to_string()));
             }
         }
     }
@@ -1055,17 +1156,6 @@ impl Launcher {
     /// store's packs and the program's files: no rebuild, update or data move meanwhile.
     fn game_running(&self, host: &Host) -> bool {
         self.game.is_some() || crate::online::link::running_game(&host.data).is_some()
-    }
-
-    /// Play, through a rebuild when the store has stale kinds (launcher.ts playOrRebuild).
-    fn play_or_rebuild(&mut self, host: &mut Host) -> bool {
-        let stale = self.state.as_ref().is_some_and(|s| !s.stale.is_empty() || s.new_build);
-        if stale && self.run.is_none() && !self.game_running(host) {
-            self.start_run(host, false, true, false);
-            false
-        } else {
-            self.play(host)
-        }
     }
 
     /// The game's end taken in (launcher.ts's `ended` game event): its line, the state asked again, Home.
@@ -1229,6 +1319,7 @@ impl Launcher {
         if self.updating {
             return;
         }
+        self.m.home.play_problem = None;
         if !update::INSTALLS {
             let opened = self.update.page().ok_or_else(|| w::NO_PAGE.to_owned()).and_then(|p| setup_os::web_page(&p));
             if let Err(e) = opened {
@@ -1332,7 +1423,7 @@ impl Launcher {
                     self.log(&e, Tone::Warn, "");
                 }
             }
-            Action::StartBuild | Action::Retry => self.start_run(host, true, false, false),
+            Action::StartBuild | Action::Retry => self.start_run(host, true, self.join.is_some(), false),
             Action::CancelBuild => {
                 if let Some((wk, _)) = &mut self.run {
                     wk.cancel();
@@ -1341,20 +1432,20 @@ impl Launcher {
             // (a Test connection holds PLAY: its Epic sign-in would take the game's place)
             Action::Play if self.online.testing() && self.m.home.state != HomeState::Running => {}
             Action::Play => match self.m.home.state {
-                HomeState::Ready => {
-                    self.play_or_rebuild(host);
+                HomeState::Ready | HomeState::Running => {
+                    self.play(host);
                 }
                 HomeState::Update => self.start_update(host),
                 HomeState::Problem => self.step_beta(host),
-                // (the game's window brought forward)
-                HomeState::Running => {
-                    self.play(host);
-                }
                 HomeState::Rebuild | HomeState::Updating => {}
             },
             Action::PlayNow if self.online.testing() => {}
             Action::PlayNow => {
-                self.play_or_rebuild(host);
+                self.play(host);
+            }
+            Action::DismissPlayProblem => {
+                self.m.home.play_problem = None;
+                self.home(host);
             }
             Action::DismissUpdateProblem => self.m.home.update_problem = None,
             Action::CheckUpdates => {
@@ -1388,21 +1479,17 @@ impl Launcher {
                 self.facts(host);
                 self.ask_state(host, Then::Nothing);
             }
-            Action::RelayTyped(t) => {
-                self.online.relay_text.clone_from(&t);
-                // (an emptied box is no relay: saved at once, nothing to look at; an address is saved when its look
-                // reaches the relay, `frame`'s poll)
-                if t.trim().is_empty() {
-                    let said = self.online.set_relay(&mut host.settings.online, &t);
-                    self.online_saved(host, said);
-                }
-                self.online.start_look(&t);
-            }
-            Action::RelayEnter(t) => {
-                self.online.relay_text.clone_from(&t);
-                let said = self.online.set_relay(&mut host.settings.online, &t);
+            Action::AddServer(t) => {
+                let said = self.online.add_server(&mut host.settings.online, &t);
                 self.online_saved(host, said);
-                self.online.start_look(&t);
+            }
+            Action::RemoveServer(a) => {
+                let said = self.online.remove_server(&mut host.settings.online, &a);
+                self.online_saved(host, said);
+            }
+            Action::ToggleServer(a) => {
+                let said = self.online.toggle_server(&mut host.settings.online, &a);
+                self.online_saved(host, said);
             }
             Action::PortTyped(t) | Action::PortEnter(t) => {
                 let said = self.online.set_port(&mut host.settings.online, &t);
@@ -1410,16 +1497,11 @@ impl Launcher {
             }
             Action::RestoreOnline => {
                 self.online.restore(&mut host.settings.online);
-                self.online.check_regions(true);
                 self.online_saved(host, Some(w::ONLINE_RESTORED.into()));
-            }
-            Action::ToggleRelay => {
-                let said = self.online.toggle_relay(&mut host.settings.online);
-                self.online_saved(host, Some(said));
             }
             Action::ToggleEos => {
                 let said = self.online.toggle_eos(&mut host.settings.online);
-                self.online_saved(host, Some(said));
+                self.online_saved(host, said);
             }
             Action::ToggleDirect => {
                 let said = self.online.toggle_direct(&mut host.settings.online);
@@ -1443,10 +1525,6 @@ impl Launcher {
                         Err(e) => self.log(&e, Tone::Warn, ""),
                     }
                 }
-            }
-            Action::TrustRelay => {
-                let said = self.online.trust_new_key(&mut host.settings.online);
-                self.online_saved(host, said);
             }
             Action::CopyText(text) => {
                 let result = setup_os::copy_text(hwnd, &text);
@@ -1487,10 +1565,6 @@ impl Launcher {
                     }
                 }
             }
-            Action::ToggleAdvanced => {
-                self.online.toggle_advanced();
-                *self.m.settings.online = self.online.view(&host.settings.online);
-            }
             Action::ShortcutDesktop | Action::ShortcutStartMenu => {
                 let (kind, done) = if a == Action::ShortcutDesktop {
                     (ShortcutKind::Desktop, w::ON_DESKTOP)
@@ -1505,7 +1579,11 @@ impl Launcher {
                 }
                 self.m.settings.shortcuts = setup_os::shortcuts();
             }
+            #[cfg(feature = "custom-fighters")]
+            Action::Fighters(a) => self.fighters.change(&host.data, a),
             Action::ModsOpened => {
+                #[cfg(feature = "custom-fighters")]
+                self.fighters.refresh(&host.data);
                 self.mods.rescan();
                 self.mods_changed(host);
             }
@@ -1521,10 +1599,9 @@ impl Launcher {
                 self.mods.move_to(&file, to);
                 self.mods_changed(host);
             }
-            Action::BrowseMods => {
-                if let Err(e) = setup_os::web_page("https://gamebanana.com/mods/games/14946") {
-                    self.log(&w::open_failed(&e), Tone::Warn, "");
-                }
+            Action::RemoveMod(file) => {
+                self.mods.remove(&file);
+                self.mods_changed(host);
             }
             Action::DismissCrash => self.m.home.crash = None,
             Action::OpenCrashFolder => {
@@ -1535,20 +1612,31 @@ impl Launcher {
                     self.log(&w::open_failed(&e), Tone::Warn, "");
                 }
             }
+            Action::BrowseMods => {
+                if let Err(e) = setup_os::web_page("https://gamebanana.com/mods/games/14946") {
+                    self.log(&w::open_failed(&e), Tone::Warn, "");
+                }
+            }
+            Action::ModdingGuide => {
+                let url = "https://github.com/Toxcious/mvs-classic/blob/main/docs/mods.md";
+                if let Err(e) = setup_os::web_page(url) {
+                    self.log(&w::open_failed(&e), Tone::Warn, "");
+                }
+            }
             Action::OpenModsFolder => {
                 let dir = self.mods.dir().to_path_buf();
+                #[cfg(feature = "custom-fighters")]
+                let dir = if self.ui.mods_open() && !self.ui.cosmetic_tab() {
+                    host.data.join(folders::FIGHTERS)
+                } else {
+                    dir
+                };
                 let opened =
                     std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| setup_os::open_folder(&dir));
                 if let Err(e) = opened {
                     self.log(&w::open_failed(&e), Tone::Warn, "");
                 }
             }
-            Action::AddMod => {
-                if let Some(file) = setup_os::pick_file(hwnd, w::PICK_MOD, &[(w::PICK_MOD_TYPES, "*.pak;*.zip")]) {
-                    self.mods.add(&[file]);
-                }
-            }
-            Action::ApplyMods => self.start_mods(host, false),
             // (the page's Use mods switch turned off, saved and seen, then Play: the apply of no mods takes the layer
             // out first when there is one)
             Action::PlayWithoutMods => {
@@ -1613,6 +1701,8 @@ impl Launcher {
             }
         }
         self.run_events(host);
+        #[cfg(feature = "custom-fighters")]
+        self.drops.poll(&host.data, &mut self.ui, &mut self.fighters, &mut self.mods);
         if self.mods.poll() {
             self.mods_changed(host);
         }
@@ -1627,17 +1717,24 @@ impl Launcher {
             self.checking = false;
             self.m.checking = false;
         }
+        // A test started during a rebuild must finish before automatic Play. Keep polling it when minimised.
+        if self.boot.is_some() && self.online.testing() {
+            self.online.poll_test();
+        }
         // The boot's route once the splash has stood its time and the update check answered; Play after a run that
         // asked for it.
         if self.now() >= SPLASH_MIN
             && !self.checking
+            && !self.online.testing()
             && let Some(then) = self.boot.take()
         {
             // (an update offered keeps `--play` on Home: launcher.ts plays from `ready`)
             let offer = self.update.available().is_some();
+            // A link asks for Play, including any rebuild. Missing files still need the player's setup.
+            let invited = self.join.is_some() && self.state.as_ref().is_some_and(|s| s.setup);
             match then {
                 // window.ts openWindow: `--play` opens the game alone when the store is ready
-                Then::Boot if host.play && !offer && self.ready() => {
+                Then::Boot if invited || (host.play && !offer && self.ready()) => {
                     if self.play(host) {
                         return Next::Quit;
                     }
@@ -1667,31 +1764,42 @@ impl Launcher {
         let typed = std::mem::take(&mut self.online.typed);
         let t = self.now();
         self.online.read_state(&host.data, self.game.as_ref().map(Game::started_at));
-        if self.showcase && self.ui.connections_open() && host.settings.online.relay_on != Some(false) {
-            self.online.check_regions(false);
+        if self.ui.online_open() {
+            self.online.check_servers(&host.settings.online);
         }
-        if let Some(said) = self.online.poll_regions(&mut host.settings.online) {
-            self.online_saved(host, Some(said));
-        }
+        self.online.poll_servers();
         self.online.poll_test();
         self.m.home.testing = self.online.testing();
-        if let Some(text) = self.online.poll(&host.settings.online) {
-            let said = self.online.set_relay(&mut host.settings.online, &text);
-            self.online_saved(host, said);
-        } else if *self.m.settings.online != self.online.view(&host.settings.online) {
-            *self.m.settings.online = self.online.view(&host.settings.online);
+        let view = self.online.view(&host.settings.online);
+        if *self.m.settings.online != view {
+            *self.m.settings.online = view;
         }
         // (the port's own) files dropped on the window: added to the mods folder, the Mods page opened on Home
         let dropped = host.window.take_dropped();
         if !dropped.is_empty() {
+            #[cfg(feature = "custom-fighters")]
+            self.drops.queue(dropped);
+            #[cfg(not(feature = "custom-fighters"))]
             self.mods.add(&dropped);
             if self.m.screen == Screen::Home {
-                self.ui.open_mods(Some(None));
+                #[cfg(feature = "custom-fighters")]
+                self.fighters.refresh(&host.data);
+                self.ui.open_mods(true);
             }
         }
         let stale = self.state.as_ref().is_some_and(|s| s.mods_stale);
         let applying = self.run.as_ref().is_some_and(|(_, v)| v.mods.is_some());
         self.m.mods = self.mods.view(stale, applying);
+        self.m.adding_mod = self.mods.adding();
+        #[cfg(feature = "custom-fighters")]
+        {
+            self.m.adding_mod |= self.drops.busy();
+            self.fighters.poll(&host.data);
+            if self.ui.mods_open() && !self.ui.cosmetic_tab() {
+                self.fighters.watch(&host.data);
+            }
+            self.m.fighters.clone_from(&self.fighters.view);
+        }
         let show_fort = self.showcase && self.m.screen == Screen::Home;
         if show_fort {
             if self.fort.is_none()
@@ -1710,6 +1818,13 @@ impl Launcher {
             self.ui.set_feature_art(None);
         }
         let actions = self.ui.frame(&host.gpu, host.swap.back_buffer(), &self.m, pointer, &keys, &typed, t)?;
+        #[cfg(feature = "custom-fighters")]
+        if host.settings.launcher.cosmetic_tab != self.ui.cosmetic_tab() {
+            host.settings.launcher.cosmetic_tab = self.ui.cosmetic_tab();
+            if let Err(e) = host.save_settings() {
+                self.log(&w::not_saved(&e.to_string()), Tone::Warn, "");
+            }
+        }
         host.window.set_hand_cursor(self.ui.hand_cursor());
         let mut next = Next::Stay;
         for a in actions {
@@ -1759,6 +1874,46 @@ impl Launcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cold_invite_waits_for_the_store_then_the_selected_mods() {
+        assert_eq!(play_step(None, false), PlayStep::Setup);
+        let mut s = ImportState { current: true, ..Default::default() };
+        assert_eq!(play_step(Some(&s), false), PlayStep::Setup);
+        s.setup = true;
+        s.stale.push("texture".into());
+        assert_eq!(play_step(Some(&s), true), PlayStep::Rebuild);
+        s.stale.clear();
+        s.new_build = true;
+        assert_eq!(play_step(Some(&s), false), PlayStep::Rebuild);
+        s.new_build = false;
+        s.current = false;
+        assert_eq!(play_step(Some(&s), false), PlayStep::Setup);
+        s.current = true;
+        assert_eq!(play_step(Some(&s), true), PlayStep::ApplyMods);
+        assert_eq!(play_step(Some(&s), false), PlayStep::Start);
+    }
+
+    #[test]
+    fn only_a_rebuild_requested_by_play_offers_a_play_retry() {
+        let mut m = Model::default();
+        FailedRun::Mods.show(&mut m, "mods");
+        assert!(m.home.play_problem.is_none());
+        assert!(m.build.stopped.is_none());
+
+        FailedRun::Build { setup: true, then_play: false }.show(&mut m, "setup");
+        assert_eq!(m.build.stopped.as_deref(), Some("setup"));
+        assert!(m.home.play_problem.is_none());
+
+        let mut m = Model::default();
+        FailedRun::Build { setup: false, then_play: true }.show(&mut m, "rebuild");
+        assert_eq!(m.home.play_problem, Some(PlayProblem::Play("rebuild".into())));
+        assert!(m.build.stopped.is_none());
+
+        FailedRun::Build { setup: false, then_play: false }.show(&mut m, "manual");
+        assert_eq!(m.home.play_problem, Some(PlayProblem::Rebuild("manual".into())));
+        assert!(m.build.stopped.is_none());
+    }
 
     /// A typed folder: quotes and spaces around it dropped; empty, not a full path, or no folder there refused.
     #[test]

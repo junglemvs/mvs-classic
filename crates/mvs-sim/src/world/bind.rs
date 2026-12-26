@@ -22,6 +22,12 @@ pub fn intern_all(names: &mut Names, data: &GameData) {
             Some(own) => walk(&mut c, &**own, k),
             None => walk(&mut c, &**ch, k),
         }
+        #[cfg(feature = "custom-fighters")]
+        crate::package::bind(c.names, ch);
+    }
+    #[cfg(feature = "custom-fighters")]
+    if let Some(table) = &data.buff_defaults {
+        walk(&mut c, &**table, "buff_defaults");
     }
     walk(&mut c, &data.items, "items");
     walk(&mut c, &data.stage_manifest, "stage_manifest");
