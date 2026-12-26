@@ -71,6 +71,10 @@ struct CharModManifest {
     /// other packs like the character's own entries. Left out of a bundle with none, so older bundles read the same.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     stages: Vec<String>,
+    /// (the fork's own) A bundle of stages alone (the launcher's "Maps"): no fighter of its own, so no
+    /// `/GameData/Char/<key>` and no roster key; its switch is `<key>.off` like a character's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stages_only: bool,
 }
 
 /// (the fork's own) A stage key a bundle may add: lowercase `[a-z][a-z0-9_]*`, 2 to 64 long.
@@ -312,6 +316,7 @@ pub fn pack_char_mod_file(
         has_tune,
         kinds: mod_kinds,
         stages,
+        stages_only: false,
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&mod_manifest).map_err(|e| format!("serialize charmod.json: {e}"))?;
@@ -386,6 +391,9 @@ pub fn install_char_mod_file(bundle_path: &Path, store_dir: &Path) -> Result<Str
     }
     let char_key = mod_manifest.key.clone();
     validate_key(&char_key)?;
+    if mod_manifest.stages_only {
+        return Err(format!("{}: a stages-only bundle installs with the others at game start", bundle_path.display()));
+    }
 
     let base_store_file = store_dir.join("store.json");
     let base_text =
@@ -564,6 +572,8 @@ pub fn install_char_mod_file(bundle_path: &Path, store_dir: &Path) -> Result<Str
 /// A bundle read for [`install_char_mods`]: its key, its packs (extracted beside the layer) and its tune.
 struct ReadBundle {
     key: String,
+    /// (the fork's own) A stages-only bundle: no CharData to copy.
+    stages_only: bool,
     packs: Vec<(String, PathBuf)>,
     tune: Option<Vec<u8>>,
     /// (the fork's own) Its stages' `/GameData/Stage/<key>` entries.
@@ -640,17 +650,22 @@ pub fn install_char_mods(bundles: &[PathBuf], store_dir: &Path, off: &dyn Fn(&st
             let Some((_, gd)) = packs.iter().find(|(k, _)| k == mvs_data::KIND) else {
                 return Err(format!("{}: bundle contained no gamedata pack", b.display()));
             };
-            let char_path = mvs_data::path::char(&m.key);
-            let cb = Pack::open(mvs_data::KIND, gd)
-                .and_then(|p| p.bytes(&char_path))
-                .map_err(|e| format!("read {char_path} from {}: {e}", b.display()))?;
-            let decoded: mvs_data::CharData =
-                mvs_data::decode(&cb).map_err(|e| format!("decode bundled CharData {:?}: {e}", m.key))?;
-            if decoded.custom.is_none() {
-                return Err(format!("bundled character {:?} is missing custom metadata", m.key));
+            if m.stages_only && m.stages.is_empty() {
+                return Err(format!("{}: a stages-only bundle names no stage", b.display()));
             }
-            if !gd_index.characters.contains(&m.key) {
-                gd_index.characters.push(m.key.clone());
+            if !m.stages_only {
+                let char_path = mvs_data::path::char(&m.key);
+                let cb = Pack::open(mvs_data::KIND, gd)
+                    .and_then(|p| p.bytes(&char_path))
+                    .map_err(|e| format!("read {char_path} from {}: {e}", b.display()))?;
+                let decoded: mvs_data::CharData =
+                    mvs_data::decode(&cb).map_err(|e| format!("decode bundled CharData {:?}: {e}", m.key))?;
+                if decoded.custom.is_none() {
+                    return Err(format!("bundled character {:?} is missing custom metadata", m.key));
+                }
+                if !gd_index.characters.contains(&m.key) {
+                    gd_index.characters.push(m.key.clone());
+                }
             }
             let mut stages = Vec::new();
             for s in &m.stages {
@@ -683,7 +698,7 @@ pub fn install_char_mods(bundles: &[PathBuf], store_dir: &Path, off: &dyn Fn(&st
             let hash = format!("mvschar-{}-{run}", m.key);
             characters.push(CharsEntry { key: m.key.clone(), file, bytes, hash, modified: now_ms });
             let _ = writeln!(log, "installed: {:?} ({} packs)", m.key, packs.len());
-            read.push(ReadBundle { key: m.key, packs, tune, stages });
+            read.push(ReadBundle { key: m.key, stages_only: m.stages_only, packs, tune, stages });
         }
         Ok(())
     })();
@@ -710,7 +725,7 @@ pub fn install_char_mods(bundles: &[PathBuf], store_dir: &Path, off: &dyn Fn(&st
             if kind == mvs_data::KIND {
                 let enc = mvs_data::value::encode(&gd_index).map_err(|e| format!("encode Index: {e}"))?;
                 writer.add(mvs_data::path::INDEX, "application/octet-stream", &enc).map_err(|e| e.to_string())?;
-                for (i, p) in &srcs {
+                for (i, p) in srcs.iter().filter(|(i, _)| !read[*i].stages_only) {
                     let cp = mvs_data::path::char(&read[*i].key);
                     let b = p.bytes(&cp).map_err(|e| format!("read {cp}: {e}"))?;
                     writer.add(&cp, "application/octet-stream", &b).map_err(|e| e.to_string())?;
@@ -1432,6 +1447,11 @@ mod tests {
         let with: CharModManifest =
             serde_json::from_str(&old.replace("}}", r#"},"stages":["m012_plat"]}"#)).expect("new");
         assert_eq!(with.stages, vec!["m012_plat".to_owned()]);
+        assert!(!m.stages_only && !with.stages_only);
+        let maps: CharModManifest =
+            serde_json::from_str(&old.replace("}}", r#"},"stages":["m012_plat"],"stagesOnly":true}"#)).expect("maps");
+        assert!(maps.stages_only);
+        assert!(serde_json::to_string(&maps).expect("write").contains("\"stagesOnly\":true"));
         assert!(check_stage_key("m012_plat").is_ok());
         for bad in ["M012", "1abc", "a", "a/b", "../x", "m012-plat"] {
             assert!(check_stage_key(bad).is_err(), "{bad}");

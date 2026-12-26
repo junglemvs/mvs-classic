@@ -115,6 +115,9 @@ pub const SHIPPED_DIR: &str = "mods";
 /// The file in the player's mods folder the last copy of each shipped bundle is noted in: its name and the shipped
 /// file's size and modified time.
 const SHIPPED_STAMPS: &str = "mvschar-shipped.txt";
+/// (the fork's own) A fighter package the game ships (`game/mods/<id>.mvsfighter`, a zip): installed into the
+/// fighters folder by [`copy_shipped`].
+pub const SHIPPED_FIGHTER_EXT: &str = "mvsfighter";
 
 /// Copies each `.mvschar` (and single-file `.mvsskins`) the release ships beside this exe into the store's mods folder when it changed in the
 /// release since its last copy, or is missing there. Run before [`install_dropped`].
@@ -135,8 +138,11 @@ fn copy_shipped_from(from: &Path, to: &Path) -> Vec<String> {
         // (the fork's own) single-file skin mods too: the store reads them from the mods folder as they lie
         .filter(|p| {
             p.is_file()
-                && p.extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("mvschar") || x.eq_ignore_ascii_case("mvsskins"))
+                && p.extension().is_some_and(|x| {
+                    x.eq_ignore_ascii_case("mvschar")
+                        || x.eq_ignore_ascii_case("mvsskins")
+                        || x.eq_ignore_ascii_case(SHIPPED_FIGHTER_EXT)
+                })
         })
         .collect();
     if bundles.is_empty() || std::path::absolute(from).ok() == std::path::absolute(to).ok() {
@@ -152,9 +158,47 @@ fn copy_shipped_from(from: &Path, to: &Path) -> Vec<String> {
     let old = std::fs::read_to_string(&stamps_path).unwrap_or_default();
     let mut stamps: Vec<(String, String)> =
         old.lines().filter_map(|l| l.split_once('\t')).map(|(n, s)| (n.to_owned(), s.to_owned())).collect();
+    // (the fork's own) a file an earlier release shipped and this one does not (0.4.x's jason.mvschar, now a fighter
+    // package) leaves the mods folder: it was the game's, not the player's
+    let shipping: Vec<String> =
+        bundles.iter().filter_map(|b| b.file_name().and_then(|n| n.to_str()).map(str::to_owned)).collect();
+    stamps.retain(|(n, _)| {
+        if shipping.contains(n) || n.contains(['/', '\\', ':']) {
+            return true;
+        }
+        let gone = to.join(n);
+        if gone.is_file() {
+            match std::fs::remove_file(&gone) {
+                Ok(()) => notes.push(format!("removed {n}: this release no longer ships it")),
+                Err(e) => {
+                    notes.push(format!("remove {}: {e}", gone.display()));
+                    return true;
+                }
+            }
+        }
+        false
+    });
     for b in &bundles {
         let name = b.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
         let Some(now) = stamp_of(b) else { continue };
+        // (the fork's own) a fighter package (a zip of `<id>/fighter.toml`...) goes to the fighters folder, turned on
+        // the first time it comes
+        if b.extension().is_some_and(|x| x.eq_ignore_ascii_case(SHIPPED_FIGHTER_EXT)) {
+            let known = stamps.iter().find(|(n, _)| *n == name).map(|(_, s)| s.clone());
+            if known.as_deref() == Some(now.as_str()) {
+                continue;
+            }
+            let data = to.parent().unwrap_or(to);
+            match crate::packages::install::install_shipped(data, b, known.is_none()) {
+                Ok(line) => {
+                    notes.push(line);
+                    stamps.retain(|(n, _)| *n != name);
+                    stamps.push((name, now));
+                }
+                Err(e) => notes.push(format!("install {}: {e}", b.display())),
+            }
+            continue;
+        }
         let dest = to.join(&name);
         if dest.is_file() && stamps.iter().any(|(n, s)| *n == name && *s == now) {
             continue;

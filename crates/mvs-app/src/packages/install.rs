@@ -475,6 +475,26 @@ pub(crate) struct Library {
     lock: Option<fs::File>,
 }
 impl Library {
+    /// (the fork's own) Home's all-mods switch: every installed fighter on with the fighters switch, or the
+    /// fighters switch off (each one's own switch kept for when it comes back on).
+    pub fn set_all(&mut self, data: &Path, on: bool) {
+        let done = (|| -> Result<(), String> {
+            let _writer = writer(data)?;
+            let (mut s, _) = Settings::open(data)?;
+            s.on = on;
+            if on {
+                for r in self.view.rows.iter().filter(|r| r.version != 0) {
+                    s.enabled.insert(r.id.clone());
+                }
+            }
+            s.save(data)
+        })();
+        if let Err(e) = done {
+            self.view.note = e;
+        }
+        self.show_settings(data);
+    }
+
     /// The launcher's start: what an earlier one left is cleared, unless another runs.
     pub fn open(data: &Path) -> Self {
         let mut library = Self::default();
@@ -729,6 +749,44 @@ impl Library {
         s.save(data)?;
         Ok(note.unwrap_or_default().into())
     }
+}
+
+/// (the fork's own) Installs a fighter package the game ships (`game/mods/<id>.mvsfighter`): checked as an added
+/// one is, put in the fighters folder in place of the copy there, and turned on (with the fighters switch) when
+/// `first` (the release brings it for the first time); a later copy keeps the player's switch. The line to log.
+pub(crate) fn install_shipped(data: &Path, zip: &Path, first: bool) -> Result<String, String> {
+    let p = stage(data, zip)?;
+    let _writer = writer(data)?;
+    let _library = library_writer(data)?;
+    let folder = data.join(crate::launcher::folders::FIGHTERS);
+    fs::create_dir_all(&folder).map_err(io)?;
+    if !self::folder(&folder) {
+        return Err("Invalid fighters folder".into());
+    }
+    let dest = folder.join(&p.id);
+    let old = data.join(SCRATCH).join(format!("old-{}", p.id));
+    let replacing = check_destination(data, &p.id)?.is_some();
+    keep_backup(&old, &p.id).map_err(io)?;
+    if replacing {
+        managed(&dest, &p.id)?;
+        fs::rename(&dest, &old).map_err(io)?;
+    }
+    if let Err(e) = fs::rename(&p.package, &dest) {
+        if replacing {
+            let _ = fs::rename(&old, &dest);
+        }
+        return Err(io(e));
+    }
+    if replacing {
+        let _ = fs::remove_dir_all(&old);
+    }
+    let (mut s, _) = Settings::open(data)?;
+    if first {
+        s.on = true;
+        s.enabled.insert(p.id.clone());
+    }
+    s.save(data)?;
+    Ok(format!("installed the fighter {} from the game's folder{}", p.id, if first { ", turned on" } else { "" }))
 }
 
 #[cfg(test)]

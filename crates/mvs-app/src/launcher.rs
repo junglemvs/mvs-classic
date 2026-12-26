@@ -1591,6 +1591,12 @@ impl Launcher {
                 self.mods.toggle_use();
                 self.mods_changed(host);
             }
+            Action::AllMods(on) => {
+                #[cfg(feature = "custom-fighters")]
+                self.fighters.set_all(&host.data, on);
+                self.mods.set_all(on);
+                self.mods_changed(host);
+            }
             Action::ToggleMod(file) => {
                 self.mods.toggle(&file);
                 self.mods_changed(host);

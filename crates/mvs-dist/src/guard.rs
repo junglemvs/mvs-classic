@@ -52,12 +52,14 @@ pub const LICENSE_SDL3: &str = "LICENSE-SDL3.txt";
 pub const SHIPPED_MODS: &str = "game/mods/";
 
 /// A character bundle a game's release ships: `game/mods/<name>.mvschar` (or a single-file skin mod,
-/// `<name>.mvsskins`), directly in that folder.
+/// `<name>.mvsskins`, or a fighter package zip, `<id>.mvsfighter`), directly in that folder.
 pub fn is_shipped_bundle(name: &str) -> bool {
     name.strip_prefix(SHIPPED_MODS).is_some_and(|rest| {
         let lower = rest.to_ascii_lowercase();
         !rest.contains('/')
-            && [".mvschar", ".mvsskins"].iter().any(|ext| lower.len() > ext.len() && lower.ends_with(ext))
+            && [".mvschar", ".mvsskins", ".mvsfighter"]
+                .iter()
+                .any(|ext| lower.len() > ext.len() && lower.ends_with(ext))
     })
 }
 
@@ -459,6 +461,7 @@ mod tests {
         e.push(entry("game/mods/", b""));
         e.push(entry("game/mods/joker-0.4.0.mvschar", b"PK a bundle"));
         e.push(entry("game/mods/FoxyShaggy.mvsskins", b"MVSKINS1 a skin"));
+        e.push(entry("game/mods/mod.community.jason.mvsfighter", b"PK a fighter package"));
         assert!(findings(&e).is_empty(), "{:?}", findings(&e));
         // only a .mvschar, only directly in game/mods/, and still searched for the key
         for name in ["game/mods/joker.txt", "game/mods/x/joker.mvschar", "mods/joker.mvschar", "game/mods/.mvschar"] {

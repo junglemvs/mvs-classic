@@ -507,6 +507,29 @@ impl Mods {
         }
     }
 
+    /// (the fork's own) Home's all-mods switch: on, every mod on (the "Use mods" switch, each character's, the maps'
+    /// and each skin's `.off` gone); off, the "Use mods" switch off, which leaves every gameplay mod and skin out.
+    pub fn set_all(&mut self, on: bool) {
+        if on {
+            let offs: Vec<PathBuf> = std::fs::read_dir(&self.dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "off"))
+                .collect();
+            for off in offs {
+                if let Err(e) = std::fs::remove_file(&off) {
+                    self.notes.push(Note::new(w::mods_not_saved(&e.to_string()), Tone::Bad));
+                }
+            }
+            self.read_gameplay();
+        }
+        self.list.use_mods = on;
+        self.changed();
+        self.save();
+    }
+
     pub fn toggle_use(&mut self) {
         self.set_use(!self.list.use_mods);
     }

@@ -58,6 +58,11 @@ pub(super) fn page(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Vec<
             c.p.fade_since(people, art_alpha);
         }
     }
+    // (the fork's own) every mod on or off at once, under Finn's feet
+    {
+        let scale = height / 720.;
+        all_mods(c, m, [width + shift - (1200. - 730.) * scale, 650. * scale], out);
+    }
     if p > 0. {
         let start = c.p.mark();
         panel(c, edge);
@@ -624,5 +629,32 @@ fn recovery(c: &mut Canvas, [x, y]: [f32; 2]) {
     for (i, line) in c.lines(Face::Body, 16., 395., w::FIND_HINT).iter().enumerate() {
         let tw = c.width(Face::Body, 16., 0., line);
         c.text(Face::Body, 16., x - tw * 0.5, y + 155. + i as f32 * 23., 23., line, DIM);
+    }
+}
+
+/// (the fork's own) Home's all-mods switch centred at `at`: Joker, Jason, the maps, the fighter packages and the skins
+/// on together, or all off, which is what the online queue asks for.
+fn all_mods(c: &mut Canvas, m: &Model, at: [f32; 2], out: &mut Vec<Action>) {
+    #[cfg(feature = "custom-fighters")]
+    let on = m.mods.use_mods && (m.fighters.on || m.fighters.rows.is_empty());
+    #[cfg(not(feature = "custom-fighters"))]
+    let on = m.mods.use_mods;
+    let label = if on { w::ALL_MODS_ON } else { w::ALL_MODS_OFF };
+    let note = if on { w::ALL_MODS_ON_NOTE } else { w::ALL_MODS_OFF_NOTE };
+    let lw = c.width(Face::Bold, 15., 0., label);
+    let wd = 44. + 10. + lw;
+    let (x, y) = (at[0] - wd * 0.5, at[1]);
+    let back = [x - 14., y - 8., wd + 28., 40.];
+    let hover = c.hover(back);
+    c.solid(back, hex(0x0b1a44, if hover { 0.86 } else { 0.72 }), 20.);
+    let sw = [x, y, 44., 24.];
+    c.solid(sw, switch_track(on, hover), 12.);
+    c.solid([if on { x + 22. } else { x + 2. }, y + 2., 20., 20.], WHITE, 10.);
+    c.text(Face::Bold, 15., x + 54., y, 24., label, WHITE);
+    let nw = c.width(Face::Medium, 13., 0., note);
+    c.solid([at[0] - nw * 0.5 - 10., y + 38., nw + 20., 22.], hex(0x0b1a44, 0.72), 11.);
+    c.text(Face::Medium, 13., at[0] - nw * 0.5, y + 38., 22., note, if on { DIM } else { hex(0x69ffd3, 1.) });
+    if c.clicked(back) {
+        out.push(Action::AllMods(!on));
     }
 }

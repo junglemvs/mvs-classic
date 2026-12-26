@@ -145,6 +145,11 @@ pub(crate) fn open(dir: &Path, base: &Manifest) -> Vec<(PathBuf, SkinMod)> {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mvsskins")))
+        // (the fork's own) switched off: its own `<name>.off` beside it, or all mods (the launcher's master switch)
+        .filter(|path| {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            !crate::gameplay_off(dir, stem)
+        })
         .collect();
     dirs.sort();
     dirs.into_iter()

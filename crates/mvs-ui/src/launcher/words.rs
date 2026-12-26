@@ -937,3 +937,9 @@ pub mod fighters {
         out
     }
 }
+
+/// (the fork's own) Home's all-mods switch under Finn, and the line under it.
+pub const ALL_MODS_ON: &str = "ALL MODS ON";
+pub const ALL_MODS_OFF: &str = "ALL MODS OFF";
+pub const ALL_MODS_ON_NOTE: &str = "Switch mods off to play in the online queue";
+pub const ALL_MODS_OFF_NOTE: &str = "Mods off: you can play in the online queue";

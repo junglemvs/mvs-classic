@@ -486,6 +486,8 @@ pub enum Action {
     Fighters(FighterAction),
     /// The "Use mods" switch, a mod's switch (its file), a mod moved to a place of the list.
     ToggleUseMods,
+    /// (the fork's own) Home's switch under Finn: every mod on, or all off (the online queue's way).
+    AllMods(bool),
     ToggleMod(String),
     MoveMod(String, usize),
     BrowseMods,
