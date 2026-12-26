@@ -3,7 +3,6 @@
 
 use crate::Real;
 use crate::State;
-use crate::chars::CharState;
 use crate::chars::jason::undying::is_rage_armor;
 use crate::combat::buffs::{buff_of, buff_signal, end_buff};
 use crate::combat::hit::timer_ticks;

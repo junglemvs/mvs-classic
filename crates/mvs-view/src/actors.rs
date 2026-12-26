@@ -813,7 +813,7 @@ pub(crate) struct ActorViews {
     /// The fork's own 'LingerAfterDeath': the last pose of each projectile whose class has it, with its linger in
     /// ticks, and the poses still drawn after their projectile is gone, with the tick they end.
     linger_last: HashMap<ProjectileId, (ActorPose, i32)>,
-    lingering: Vec<(ActorPose, i32)>,
+    linger_gone: Vec<(ActorPose, i32)>,
 }
 
 /// `carryHidden`: Buff_ProjectileThroughTunnel on the actor hides its root's children.
@@ -1056,12 +1056,12 @@ impl ActorViews {
             self.linger_last.keys().copied().filter(|id| w.actors.projectiles.get(*id).is_none()).collect();
         for id in gone {
             if let Some((pose, ticks)) = self.linger_last.remove(&id) {
-                self.lingering.push((pose, now + ticks));
+                self.linger_gone.push((pose, now + ticks));
             }
         }
         // (a rewind past a pose's start drops it)
-        self.lingering.retain(|(_, until)| now < *until && *until - now <= 600);
-        out.extend(self.lingering.iter().map(|(p, _)| p.clone()));
+        self.linger_gone.retain(|(_, until)| now < *until && *until - now <= 600);
+        out.extend(self.linger_gone.iter().map(|(p, _)| p.clone()));
     }
 
     /// The views whose id names another actor now end, with `gone` those of the actors gone from the world too

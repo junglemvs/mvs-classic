@@ -15,7 +15,7 @@ use mvs_protocol::queue_rules::{
     set_wins,
 };
 use mvs_protocol::record::{FactPlayer, RecordFacts, ReportRules, agree, build_record, match_trackers, read_report};
-use mvs_protocol::roster::{CHARACTERS, DEFAULT_CHARACTER, playable};
+use mvs_protocol::roster::{DEFAULT_CHARACTER, playable};
 use mvs_protocol::setup::{MatchPlayerWire, MatchSetupWire, TWO_VS_TWO};
 use serde_json::{Map, Value};
 

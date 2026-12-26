@@ -952,7 +952,7 @@ impl ViewPoser {
             (h.prop)(&mut rec, w, k.as_ref().map(|k| &*self.draws[k]), &self.meshes);
         }
         rec.set_scalar_all("Team", colour.team);
-        let rage_comp = render_of(&key).rage_comp;
+        let rage_comp = render_of_world(w, &key).rage_comp;
         #[cfg(feature = "custom-fighters")]
         let rage_comp = rage_comp || rec.presentation.as_ref().is_some_and(|p| p.rage_comp());
         if rage_comp {

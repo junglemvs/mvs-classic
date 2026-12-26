@@ -244,6 +244,44 @@ pub fn pick_folder(hwnd: HWND, title: &str) -> Option<PathBuf> {
     }
 }
 
+/// (the fork's own, kept for its in-game Mods screen's Add mod) The file picker over `hwnd` for a mod, titled
+/// `title`, its files of type `types` (each a name and its patterns, `*.pak;*.zip`): the file chosen, None when the
+/// player closed it.
+#[cfg(windows)]
+pub fn pick_file(hwnd: HWND, title: &str, types: &[(&str, &str)]) -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::FOS_FILEMUSTEXIST;
+    com();
+    let names: Vec<(HSTRING, HSTRING)> = types.iter().map(|(n, p)| (HSTRING::from(*n), HSTRING::from(*p))).collect();
+    let specs: Vec<COMDLG_FILTERSPEC> = names
+        .iter()
+        .map(|(n, p)| COMDLG_FILTERSPEC { pszName: PCWSTR(n.as_ptr()), pszSpec: PCWSTR(p.as_ptr()) })
+        .collect();
+    // SAFETY: COM calls on the dialog this thread made; the strings and the specs outlive the calls; the result's
+    // buffer freed with CoTaskMemFree as the API asks.
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let o = d.GetOptions().ok()?;
+        d.SetOptions(o | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST).ok()?;
+        d.SetTitle(&HSTRING::from(title)).ok()?;
+        if !specs.is_empty() {
+            d.SetFileTypes(&specs).ok()?;
+        }
+        d.Show(Some(hwnd)).ok()?;
+        let item = d.GetResult().ok()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path.map(PathBuf::from)
+    }
+}
+
+/// (the fork's own) No file picker off Windows: the mods folder takes a mod instead.
+#[cfg(not(windows))]
+pub fn pick_file(_hwnd: HWND, _title: &str, _types: &[(&str, &str)]) -> Option<PathBuf> {
+    None
+}
+
 /// The folder picker over `hwnd` (the launcher's `SDL_Window*`), titled `title`: the folder chosen, None when the
 /// player closed it or SDL could not show one. SDL answers through a callback, from its event pump (the desktop's
 /// portal, over D-Bus) or from a thread of its own (zenity), so this pumps SDL's events until it has answered.

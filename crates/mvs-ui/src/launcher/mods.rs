@@ -45,6 +45,10 @@ pub struct ModRow {
     pub left_out: Vec<ModLeftOut>,
     /// Its clashes with other mods, worded: the one that wins named first.
     pub clashes: Vec<String>,
+    /// (the fork's in-game Mods screen) it gives a fighter's or a skin's data whose looks differ from the beta's.
+    pub looks: bool,
+    /// (the fork's in-game Mods screen) its files and what each is (`path`, `part`).
+    pub files: Vec<(String, String)>,
 }
 
 impl ModRow {
@@ -120,6 +124,8 @@ pub fn rows(list: &ModList, files: &[ModFile], report: Option<&ModReport>) -> Ve
             row.gameplay = m.gameplay.clone();
             row.failures = m.failures.clone();
             row.left_out = m.left_out.clone();
+            row.looks = m.looks.iter().any(|(_, fields)| !fields.is_empty());
+            row.files = m.files.clone();
             // (its losses to mods below it: by winner, the parts of the paths it loses)
             let mut losses: Vec<(String, Vec<String>)> = Vec::new();
             for (path, winner) in &m.overridden {

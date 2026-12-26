@@ -412,7 +412,10 @@ impl Fx {
             rage.insert("EyeVFXScale".into(), xyz(r.eye_scale));
         }
         // All socket effects need the same qualified draw set as the poser.
-        let draws = super::FighterDraws::read_for(&self.fighter_pack, self.material_pack.clone(), d)
+        // (the fork keeps the store, not the two kinds: its skin variants resolve through it)
+        let fighter_pack = self.store.kind("fighter").map_err(|why| format!("{key}.effects: {why}"))?;
+        let material_pack = self.store.kind("material").map_err(|why| format!("{key}.effects: {why}"))?;
+        let draws = super::FighterDraws::read_for(&fighter_pack, material_pack, d)
             .map_err(|why| format!("{key}.effects: {why}"))?;
         let mut grant = None;
         if let Some(mut g) = effects.on_hit.clone() {
@@ -438,7 +441,7 @@ impl Fx {
         if !local.is_empty() {
             self.packages.local_grants.insert(key.into(), local);
         }
-        self.draws.insert(key.to_owned(), Some(draws));
+        self.draws.insert(key.to_owned(), Some(Arc::new(draws)));
         self.packages.actors.extend(actors);
         self.packages.rage.insert(key.to_owned(), rage);
         Ok(())

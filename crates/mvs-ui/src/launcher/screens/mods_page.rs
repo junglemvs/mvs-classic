@@ -230,7 +230,6 @@ fn list(
         st.remove_mod = None;
     }
     let n = v.rows.len();
-    let reorderable = v.rows.iter().filter(|row| !row.character).count();
     // The rows' places first: the drag's landing place is the row the pointer is over.
     let mut tops = Vec::with_capacity(n);
     let mut ty = y;

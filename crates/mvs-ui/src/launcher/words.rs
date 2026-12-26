@@ -656,6 +656,14 @@ pub const REMOVE_MOD: &str = "Remove";
 pub const CANCEL_MOD: &str = "Cancel";
 pub const REMOVE_PAK: &str = "Move this .pak to the removed-mods folder?";
 pub const REMOVE_FAILED: &str = "Couldn’t move this mod. Check the mods folder and try again.";
+// (the fork's in-game Mods screen)
+pub const MOD_GAMEPLAY: &str =
+    "Parts of this mod change gameplay, which MVS Classic keeps as the beta had it. Its looks still work.";
+pub const MOD_IGNORED: &str = "Ignored (gameplay)";
+pub const MOD_LOOK_FIELDS: &str = "Only the looks of its fighter data are used.";
+pub const MODS_PENDING: &str = "Press Apply now to use your changes";
+pub const MODS_NONE_ON: &str = "No mods on";
+pub const MODS_APPLYING: &str = "Applying the mods\u{2026}";
 pub const MOD_2024: &str = "This mod is for the 2024 game, not the beta. It cannot be used.";
 pub const PLAY_WITHOUT_MODS: &str = "Play without cosmetics";
 pub const MODS_CURRENT: &str = "Applied";

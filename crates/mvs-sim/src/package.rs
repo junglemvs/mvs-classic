@@ -173,6 +173,7 @@ fn body(id: &str, p: Profile) -> CharData {
     let frame = [0.0, 0.0, 0.0, -extent, 0.0, 0.0, extent, 0.0, 1.0];
     CharData {
         key: id.into(),
+        custom: None,
         perks: None,
         skin_audio: None,
         box_data: F32s(frame.repeat(2)),
