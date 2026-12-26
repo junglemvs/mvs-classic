@@ -171,6 +171,7 @@ mod tests {
         let own = [
             "Buff_Arya_FallingFacade_C",
             "Buff_Arya_QuickDraw_C",
+            "Buff_BGShockwaveWait_C",
             "Buff_Jason_Bagged_C",
             "Buff_Jason_Body_C",
             "Buff_Jason_HeldAxe_C",

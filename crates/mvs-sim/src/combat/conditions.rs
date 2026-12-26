@@ -184,6 +184,9 @@ const PLAIN: &[(&str, CondFn)] = &[
     // tests the exact class, which matters only once something gives either buff.
     ("HasEducatedBuff_C", |w, f| has_buff_named(w, f, crate::name!("Buff_Educated_C"))),
     ("NoHasEducatedBuff_C", |w, f| !has_buff_named(w, f, crate::name!("Buff_Educated_C"))),
+    // Deviation (the port's own): Banana Guard's down attack shockwave is ready while his silent 15 s mark
+    // (Buff_BGShockwaveWait_C, in his own buff list) is not on him.
+    ("NoHasBGShockwaveWait_C", |w, f| !has_buff_named(w, f, crate::name!("Buff_BGShockwaveWait_C"))),
     // SatchelEquippedCondition Check @176: the owner's Comp_Spawner.IsEquippedComponents contains 'SatchelCharge'
     // (AnimNotify_Equip's list); SatchelNotEquippedCondition @258: its Not. Without a spawner both are false (@282,
     // @311); every fighter has one.
@@ -367,7 +370,7 @@ mod tests {
         Charge100Percent_C,ReachedAlly_C,Ability0Ready_C,Ability0NotReady_C,Ability1Ready_C,Ability1NotReady_C,\
         Ability4Ready_C,Ability4ReadyNot_C,Ability2Ready_C,Ability2NotReady_C,Ability3Ready_C,Ability5Ready_C,\
         Ability5NotReady_C,FighterHoldingEnemyCondition_C,FighterNotHoldingEnemyCondition_C,HasEducatedBuff_C,\
-        NoHasEducatedBuff_C,SatchelEquippedCondition_C,SatchelNotEquippedCondition_C,PieEquippedCondition_C,\
+        NoHasEducatedBuff_C,NoHasBGShockwaveWait_C,SatchelEquippedCondition_C,SatchelNotEquippedCondition_C,PieEquippedCondition_C,\
         PieNotEquippedCondition_C,HasSmoothMovesEquipped_C,DownStickCondition_C,NotFlyingCondition_C,\
         OppositeFacingStickCondition_C,NotMinionCondition_C,NPCCondition_C,EvadeButtonPressedCondition_C,\
         SpecialInputNotHeld_C,HitEnemyCondition_C,HitNonPlayerCondition_C,ChargeBetween50_100Percent_C";

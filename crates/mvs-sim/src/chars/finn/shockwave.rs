@@ -440,12 +440,15 @@ fn shockwave_spawn(w: &mut World, f: FighterId, r: &SpawnRequest) -> (WorldActor
         attack_id: r.attack_id,
         rot: [0.0, if fc < 0.0 { 90.0 } else { -90.0 }, 0.0],
         spheres,
-        shocks: if amount >= 0.95 {
-            3
-        } else if amount >= 0.5 {
-            2
-        } else {
-            1
+        // Deviation (the port's own): a spawner's `ShockCount` (1-3) sets the number of shocks, for a fighter with no
+        // Comp_FinnMomentumCharge (Banana Guard's down attack: all 3).
+        shocks: match num(&np, "ShockCount") {
+            Some(n) if n >= 3.0 => 3,
+            Some(n) if n >= 2.0 => 2,
+            Some(n) if n >= 1.0 => 1,
+            _ if amount >= 0.95 => 3,
+            _ if amount >= 0.5 => 2,
+            _ => 1,
         },
         x: at.x,
         y: at.y,
