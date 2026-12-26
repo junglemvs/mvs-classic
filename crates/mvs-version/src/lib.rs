@@ -11,8 +11,8 @@ pub const VERSION: &str = match option_env!("MVS_VERSION") {
 /// (the fork's own) The official release whose online play this build joins: the version the game data's
 /// compatibility id is made from, in place of [`VERSION`]. The fork's releases (Joker's updates) raise [`VERSION`]
 /// so the updater offers them, but keep the official release's match code, so they still play with its players.
-/// Raise it only with a match code (sim, protocol, data) of another official release.
-pub const COMPAT_VERSION: &str = "0.4.0";
+/// Raise it only with a match code (sim, protocol, data) of another official release (0.5.0 since the merge of it).
+pub const COMPAT_VERSION: &str = "0.5.0";
 
 /// The line `mvs.exe --version` prints.
 pub fn version_line() -> String {
