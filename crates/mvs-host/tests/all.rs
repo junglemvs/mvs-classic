@@ -16,6 +16,7 @@ mod lobby_start_maps;
 mod lobby_teams;
 mod lobby_weather;
 mod lobby_wheel;
+mod modded_pick;
 mod open_queue;
 mod pairing_cities;
 mod path_core;

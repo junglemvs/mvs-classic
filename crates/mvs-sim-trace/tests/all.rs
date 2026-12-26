@@ -82,6 +82,7 @@ mod pad_press_stick_paths;
 mod parry_rule;
 mod perk_match_paths;
 mod polymorph_items;
+mod rage_armor;
 mod recovery_stun_paths;
 mod reindog_spin_paths;
 mod rick_actors;

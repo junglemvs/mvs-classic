@@ -204,7 +204,7 @@ mod tests {
             "vo_c031_eff_hiss",
         ];
         assert_eq!(EXTRA, own);
-        // The official 0.4.0's count of literals: one missing moves the number of every name after it.
-        assert_eq!(CODE.len(), 1665);
+        // The official 0.5.0's count of literals: one missing moves the number of every name after it.
+        assert_eq!(CODE.len(), 1666);
     }
 }
