@@ -100,6 +100,8 @@ pub struct SceneryState {
     pub(crate) skeletal_placed: Vec<Option<M4>>,
     /// The unseeded stream (`rand`) and the match's (`seeded`, on from a begin with a match).
     pub(crate) rand_state: u32,
+    /// (the port's own) The `pick` groups (see `Pick`).
+    pub(crate) picks: Vec<Pick>,
     pub(crate) seed_state: u32,
     pub(crate) seeded_on: bool,
     /// The match the level runs in, as its latest begin or `Renderer::scenery_set_match` had it; None outside one.
@@ -236,6 +238,25 @@ fn anim_of(k: &Skeletal) -> Result<SceneryAnim> {
     })
 }
 
+/// (the port's own) A `pick` group: its instances, the one shown, each one's time up (least, most), the time left
+/// to the shown one and the group's stream (the random times up).
+#[derive(Clone, Debug)]
+pub(crate) struct Pick {
+    pub(crate) ks: Vec<usize>,
+    pub(crate) c: usize,
+    pub(crate) holds: Vec<(f64, f64)>,
+    pub(crate) left: f64,
+    pub(crate) st: u32,
+}
+
+impl Pick {
+    /// The shown one's time up: its fixed one, or a draw between its least and most.
+    fn hold(&mut self) -> f64 {
+        let (a, b) = self.holds[self.c];
+        if b > a { a + (b - a) * mulberry32(&mut self.st) } else { a }
+    }
+}
+
 impl SceneryState {
     /// The state of an entry's instances and skeletal meshes as placed: `infos` each skeletal mesh's mesh, `clips`
     /// the scenery's animation sequences. A skeletal mesh is in its reference pose until its first tick.
@@ -306,6 +327,69 @@ impl SceneryState {
     pub(crate) fn begin(&mut self) {
         for (a, k) in self.anims.iter_mut().zip(&self.skeletal) {
             a.time = k.fields.get("start").and_then(Value::as_f64).unwrap_or(0.0);
+        }
+    }
+
+    /// (the port's own, for added stages) The instances naming a `pick` group: one of each group shown, the others
+    /// hidden, drawn from `seed` (the match's: every peer of an online match the same, a new one each offline match)
+    /// or, with none, the unseeded stream. Titans Tower's TV pictures.
+    pub(crate) fn pick_shown(&mut self, seed: Option<u32>) {
+        let hold_of = |v: Option<&Value>, every: f64| match v {
+            Some(Value::Array(a)) if a.len() == 2 => (a[0].as_f64().unwrap_or(every), a[1].as_f64().unwrap_or(every)),
+            Some(v) => v.as_f64().map_or((every, every), |h| (h, h)),
+            None => (every, every),
+        };
+        let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+        for (k, i) in self.instances.iter().enumerate() {
+            let Some(g) = i.fields.get("pick").and_then(Value::as_str) else { continue };
+            match groups.iter_mut().find(|(n, _)| *n == g) {
+                Some((_, ks)) => ks.push(k),
+                None => groups.push((g, vec![k])),
+            }
+        }
+        let mut picks = Vec::new();
+        for (g, ks) in &groups {
+            // `pickEvery`: seconds each one shows before the next takes its turn (a slideshow)
+            let every = ks
+                .iter()
+                .find_map(|&k| self.instances[k].fields.get("pickEvery").and_then(Value::as_f64))
+                .unwrap_or(0.0);
+            // a stream of the group's own, so no other draw of the match moves
+            let mut st = match seed {
+                Some(s) => g.bytes().fold(s ^ 0x9e37_79b9, |h, b| h.rotate_left(5) ^ u32::from(b)),
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                None => (mulberry32(&mut self.rand_state) * 4_294_967_296.0) as u32,
+            };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+            let c = ((mulberry32(&mut st) * ks.len() as f64) as usize).min(ks.len() - 1);
+            // `pickHold`: an instance's own time up (seconds, or [least, most] for a random one each turn)
+            let holds: Vec<(f64, f64)> =
+                ks.iter().map(|&k| hold_of(self.instances[k].fields.get("pickHold"), every)).collect();
+            let mut p = Pick { ks: ks.clone(), c, holds, left: 0.0, st };
+            p.left = p.hold();
+            picks.push(p);
+        }
+        for p in &picks {
+            for (j, &k) in p.ks.iter().enumerate() {
+                self.shown[k] = j == p.c;
+            }
+        }
+        self.picks = picks;
+    }
+
+    /// The `pick` groups with turns one tick of `dt` seconds on: at each turn the next one in the group shows.
+    pub(crate) fn tick_picks(&mut self, dt: f64) {
+        for p in &mut self.picks {
+            if p.ks.len() < 2 || p.holds.iter().all(|h| h.1 <= 0.0) {
+                continue;
+            }
+            p.left -= dt;
+            while p.left <= 0.0 {
+                self.shown[p.ks[p.c]] = false;
+                p.c = (p.c + 1) % p.ks.len();
+                self.shown[p.ks[p.c]] = true;
+                p.left += p.hold().max(1e-3);
+            }
         }
     }
 

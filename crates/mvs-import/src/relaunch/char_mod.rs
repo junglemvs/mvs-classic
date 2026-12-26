@@ -51,6 +51,10 @@ const ALLOWED_KINDS: &[&str] = &[
     // a character whose materials use shader code the base game lacks (Joker: 90 of his 253) dies at match start
     // without it ("store: no shader entry ...")
     "shader",
+    // (the fork's own) a bundle's stages (`CharModManifest::stages`): their scenery, draw lists and lights
+    "scenery",
+    "stagedraw",
+    "stagelight",
 ];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -62,6 +66,42 @@ struct CharModManifest {
     created_ms: u64,
     has_tune: bool,
     kinds: IndexMap<String, CharModKind>,
+    /// (the fork's own) Stages the bundle adds (Titans Tower): each one's `/GameData/Stage/<key>` lies in its
+    /// gamedata pack and the installer lists it in the Index's stages; its menu card, scenery and sounds ride in the
+    /// other packs like the character's own entries. Left out of a bundle with none, so older bundles read the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stages: Vec<String>,
+}
+
+/// (the fork's own) A stage key a bundle may add: lowercase `[a-z][a-z0-9_]*`, 2 to 64 long.
+fn check_stage_key(key: &str) -> Result<(), String> {
+    let b = key.as_bytes();
+    if b.len() < 2
+        || b.len() > 64
+        || !b[0].is_ascii_lowercase()
+        || !b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+    {
+        return Err(format!("invalid stage key {key:?}: use lowercase [a-z][a-z0-9_]*"));
+    }
+    Ok(())
+}
+
+/// (the fork's own) The stages the characters layer lists beyond the base store's Index: a bundle packed from the
+/// layer carries them.
+fn added_stages(store_dir: &Path, layer: &Path, kinds: &IndexMap<String, KindRecord>) -> Result<Vec<String>, String> {
+    let Some(rec) = kinds.get(mvs_data::KIND) else { return Ok(Vec::new()) };
+    let index_of = |pack: &Path| -> Result<mvs_data::Index, String> {
+        let p = Pack::open(mvs_data::KIND, pack).map_err(|e| format!("open {}: {e}", pack.display()))?;
+        let b = p.bytes(mvs_data::path::INDEX).map_err(|e| format!("read Index in {}: {e}", pack.display()))?;
+        mvs_data::decode(&b).map_err(|e| format!("decode Index in {}: {e}", pack.display()))
+    };
+    let base_text =
+        std::fs::read_to_string(store_dir.join("store.json")).map_err(|e| format!("read store.json: {e}"))?;
+    let base: Manifest = serde_json::from_str(&base_text).map_err(|e| format!("parse store.json: {e}"))?;
+    let base_rec = base.kinds.get(mvs_data::KIND).ok_or_else(|| "base store has no gamedata kind".to_owned())?;
+    let base_stages = index_of(&store_dir.join(&base_rec.file))?.stages;
+    let mine = index_of(&layer.join(&rec.file))?;
+    Ok(mine.stages.into_iter().filter(|s| !base_stages.contains(s)).collect())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -241,6 +281,7 @@ pub fn pack_char_mod_file(
     if !mod_kinds.contains_key(mvs_data::KIND) {
         return Err(format!("custom character layer in {} has no gamedata pack", layer.display()));
     }
+    let stages = added_stages(store_dir, &layer, &manifest.kinds)?;
 
     // Bundle explicit --tune if provided, else the highest-priority active tune file (mods/ overrides chars/).
     let chosen_tune = match explicit_tune {
@@ -270,6 +311,7 @@ pub fn pack_char_mod_file(
         created_ms,
         has_tune,
         kinds: mod_kinds,
+        stages,
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&mod_manifest).map_err(|e| format!("serialize charmod.json: {e}"))?;
@@ -289,7 +331,7 @@ pub fn pack_char_mod_file(
     let _ = writeln!(log, "store dir: {}", store_dir.display());
     let _ = writeln!(
         log,
-        "output:    {} ({:.2} MiB, {} packs, tune={})",
+        "output:    {} ({:.2} MiB, {} packs, tune={}, stages={:?})",
         out_path.display(),
         archive.len() as f64 / (1024.0 * 1024.0),
         mod_manifest.kinds.len(),
@@ -297,7 +339,8 @@ pub fn pack_char_mod_file(
             chosen_tune.as_ref().map_or("yes".to_owned(), |p| p.display().to_string())
         } else {
             "none".into()
-        }
+        },
+        mod_manifest.stages
     );
     Ok(log)
 }
@@ -389,9 +432,31 @@ pub fn install_char_mod_file(bundle_path: &Path, store_dir: &Path) -> Result<Str
                 .map_err(|e| format!("write {}: {e}", tmp_pack_path.display()))?;
             let src_gd = Pack::open(mvs_data::KIND, &tmp_pack_path);
             let char_path = mvs_data::path::char(&char_key);
-            let char_bytes = src_gd
-                .and_then(|p| p.bytes(&char_path))
-                .map_err(|e| format!("read {char_path} from bundle gamedata.pack: {e}"));
+            let src_gd = src_gd.map_err(|e| format!("open bundle gamedata.pack: {e}"));
+            let char_bytes = src_gd.as_ref().map_err(Clone::clone).and_then(|p| {
+                p.bytes(&char_path).map_err(|e| format!("read {char_path} from bundle gamedata.pack: {e}"))
+            });
+            let mut stage_entries: Vec<(String, Vec<u8>)> = Vec::new();
+            for s in &mod_manifest.stages {
+                let sp = mvs_data::path::stage(s);
+                let b = check_stage_key(s).and_then(|()| {
+                    src_gd
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and_then(|p| p.bytes(&sp).map_err(|e| format!("read {sp} from bundle gamedata.pack: {e}")))
+                });
+                match b {
+                    Ok(b) => stage_entries.push((sp, b)),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&tmp_pack_path);
+                        return Err(e);
+                    }
+                }
+                if !gd_index.stages.contains(s) {
+                    gd_index.stages.push(s.clone());
+                }
+            }
+            drop(src_gd);
             let _ = std::fs::remove_file(&tmp_pack_path);
             let char_bytes = char_bytes?;
             // Sanity-check that the bundled CharData decodes cleanly and carries `custom`.
@@ -409,6 +474,9 @@ pub fn install_char_mod_file(bundle_path: &Path, store_dir: &Path) -> Result<Str
             writer
                 .add(&char_path, "application/octet-stream", &char_bytes)
                 .map_err(|e| format!("add {char_path}: {e}"))?;
+            for (sp, b) in &stage_entries {
+                writer.add(sp, "application/octet-stream", b).map_err(|e| format!("add {sp}: {e}"))?;
+            }
             let summary = writer.finish().map_err(|e| format!("finish {file_name}: {e}"))?;
             out_kinds.insert(
                 kind.clone(),
@@ -498,6 +566,8 @@ struct ReadBundle {
     key: String,
     packs: Vec<(String, PathBuf)>,
     tune: Option<Vec<u8>>,
+    /// (the fork's own) Its stages' `/GameData/Stage/<key>` entries.
+    stages: Vec<(String, Vec<u8>)>,
 }
 
 /// (the fork's own) Builds the store's characters layer from every bundle in `bundles`, in their order: each
@@ -582,6 +652,18 @@ pub fn install_char_mods(bundles: &[PathBuf], store_dir: &Path, off: &dyn Fn(&st
             if !gd_index.characters.contains(&m.key) {
                 gd_index.characters.push(m.key.clone());
             }
+            let mut stages = Vec::new();
+            for s in &m.stages {
+                check_stage_key(s)?;
+                let sp = mvs_data::path::stage(s);
+                let sb = Pack::open(mvs_data::KIND, gd)
+                    .and_then(|p| p.bytes(&sp))
+                    .map_err(|e| format!("read {sp} from {}: {e}", b.display()))?;
+                if !gd_index.stages.contains(s) {
+                    gd_index.stages.push(s.clone());
+                }
+                stages.push((sp, sb));
+            }
             let mut tune = None;
             if let Some(te) = find("tune.json") {
                 let mut t = Vec::new();
@@ -601,7 +683,7 @@ pub fn install_char_mods(bundles: &[PathBuf], store_dir: &Path, off: &dyn Fn(&st
             let hash = format!("mvschar-{}-{run}", m.key);
             characters.push(CharsEntry { key: m.key.clone(), file, bytes, hash, modified: now_ms });
             let _ = writeln!(log, "installed: {:?} ({} packs)", m.key, packs.len());
-            read.push(ReadBundle { key: m.key, packs, tune });
+            read.push(ReadBundle { key: m.key, packs, tune, stages });
         }
         Ok(())
     })();
@@ -632,6 +714,15 @@ pub fn install_char_mods(bundles: &[PathBuf], store_dir: &Path, off: &dyn Fn(&st
                     let cp = mvs_data::path::char(&read[*i].key);
                     let b = p.bytes(&cp).map_err(|e| format!("read {cp}: {e}"))?;
                     writer.add(&cp, "application/octet-stream", &b).map_err(|e| e.to_string())?;
+                }
+                let mut added: Vec<&str> = Vec::new();
+                for r in &read {
+                    for (sp, b) in &r.stages {
+                        if !added.contains(&sp.as_str()) {
+                            writer.add(sp, "application/octet-stream", b).map_err(|e| e.to_string())?;
+                            added.push(sp);
+                        }
+                    }
                 }
             } else {
                 let base = base_pack(kind);
@@ -1328,6 +1419,23 @@ mod tests {
         assert_eq!(loaded.fighter.pawn.get("Weight").and_then(Value::as_f64), Some(48.0));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// (the fork's own) A bundle's `stages`: an older bundle reads with none and writes none, and a stage key is a
+    /// plain lowercase name.
+    #[test]
+    fn a_bundle_lists_its_stages_and_older_bundles_read_alike() {
+        let old = r#"{"format":1,"key":"joker","source":"x","createdMs":1,"hasTune":false,"kinds":{}}"#;
+        let m: CharModManifest = serde_json::from_str(old).expect("old manifest");
+        assert!(m.stages.is_empty());
+        assert!(!serde_json::to_string(&m).expect("write").contains("stages"));
+        let with: CharModManifest =
+            serde_json::from_str(&old.replace("}}", r#"},"stages":["m012_plat"]}"#)).expect("new");
+        assert_eq!(with.stages, vec!["m012_plat".to_owned()]);
+        assert!(check_stage_key("m012_plat").is_ok());
+        for bad in ["M012", "1abc", "a", "a/b", "../x", "m012-plat"] {
+            assert!(check_stage_key(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
