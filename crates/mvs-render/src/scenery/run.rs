@@ -333,6 +333,7 @@ impl Renderer {
     ) {
         let Some(s) = &mut self.scenery else { return };
         s.state.begin();
+        s.state.pick_shown(matched.map(|m| m.seed));
         s.state.camera = camera;
         s.state.seeded_on = matched.is_some();
         s.state.seed_state = matched.map_or(0, |m| m.seed);
@@ -360,6 +361,7 @@ impl Renderer {
         }
         let Some(s) = &mut self.scenery else { return };
         s.each(vfx, world, |b, host| b.tick(host, dt));
+        s.state.tick_picks(dt);
         s.state.tick_skeletal(dt);
     }
 
