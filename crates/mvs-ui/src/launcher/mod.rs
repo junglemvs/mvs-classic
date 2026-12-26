@@ -1055,6 +1055,26 @@ mod navigation_tests {
         Some((gpu, target, ui))
     }
 
+    /// (the fork's own) The switch under Finn's feet asks for every mod off while they are on, and on while off.
+    #[test]
+    fn the_all_mods_switch_under_finn_flips_every_mod() {
+        use super::Action;
+        let Some((gpu, target, mut ui)) = launcher() else { return };
+        let mut m = Model { screen: Screen::Home, ..Model::default() };
+        m.mods.use_mods = true;
+        ui.frame(&gpu, &target, &m, Pointer::default(), &[], &[], 0.).unwrap();
+        // (1100 by 660: Finn's feet at 730 of 1200 from the right, the switch's middle 12 below its top at 640 of 720)
+        let scale = 660. / 720.;
+        let at = [1100. - 470. * scale, 640. * scale + 12.];
+        let mut click = |m: &Model| {
+            let p = Pointer { at: Some(at), click: true, ..Pointer::default() };
+            ui.frame(&gpu, &target, m, p, &[], &[], 1.).unwrap()
+        };
+        assert_eq!(click(&m), [Action::AllMods(false)]);
+        m.mods.use_mods = false;
+        assert_eq!(click(&m), [Action::AllMods(true)]);
+    }
+
     #[test]
     fn a_play_problem_can_be_retried_or_dismissed_even_with_an_update() {
         let Some((gpu, target, mut ui)) = launcher() else { return };

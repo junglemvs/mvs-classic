@@ -315,6 +315,13 @@ impl Mods {
         m
     }
 
+    /// (the fork's own) The data folder's `mods` folder, where the gameplay mods (`.mvschar`, `.mvsskins`,
+    /// `.mvsperks`) and their `<key>.off` switches lie: the game's installer and the store read them there, not in
+    /// the cosmetics folder.
+    fn gameplay_dir(&self) -> PathBuf {
+        self.file.parent().unwrap_or(&self.dir).join("mods")
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -464,7 +471,8 @@ impl Mods {
 
     /// The gameplay mods' rows (custom characters, Arya's extra perks), each with its switch. True when they changed.
     fn read_gameplay(&mut self) -> bool {
-        let data = self.dir.parent().unwrap_or(&self.dir);
+        let gameplay = self.gameplay_dir();
+        let data = self.file.parent().unwrap_or(&self.dir);
         let store = self.store.clone().unwrap_or_else(|| data.join("store"));
         let mut found: Vec<(String, String)> =
             mvs_store::chars_layer::read_chars(&mvs_store::chars_layer::chars_dir(&store))
@@ -478,13 +486,14 @@ impl Mods {
                     (e.key, name)
                 })
                 .collect();
-        if self.dir.join("Arya-Extra-Perks.mvsperks").is_file() {
+        if gameplay.join("Arya-Extra-Perks.mvsperks").is_file() || self.dir.join("Arya-Extra-Perks.mvsperks").is_file()
+        {
             found.push((mvs_store::ARYA_PERKS_KEY.to_owned(), "Arya extra perks".to_owned()));
         }
         let rows: Vec<ModRow> = found
             .into_iter()
             .map(|(key, name)| ModRow {
-                on: !self.dir.join(format!("{key}.off")).exists(),
+                on: !gameplay.join(format!("{key}.off")).exists(),
                 file: format!("character:{key}"),
                 name,
                 character: true,
@@ -511,8 +520,9 @@ impl Mods {
     /// and each skin's `.off` gone); off, the "Use mods" switch off, which leaves every gameplay mod and skin out.
     pub fn set_all(&mut self, on: bool) {
         if on {
-            let offs: Vec<PathBuf> = std::fs::read_dir(&self.dir)
+            let offs: Vec<PathBuf> = std::fs::read_dir(self.gameplay_dir())
                 .into_iter()
+                .chain(std::fs::read_dir(&self.dir))
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
@@ -548,8 +558,12 @@ impl Mods {
 
     pub fn toggle(&mut self, file: &str) {
         if let Some(key) = file.strip_prefix("character:") {
-            let off = self.dir.join(format!("{key}.off"));
-            let done = if off.exists() { std::fs::remove_file(&off) } else { std::fs::write(&off, "off\n") };
+            let off = self.gameplay_dir().join(format!("{key}.off"));
+            let done = if off.exists() {
+                std::fs::remove_file(&off)
+            } else {
+                std::fs::create_dir_all(self.gameplay_dir()).and_then(|()| std::fs::write(&off, "off\n"))
+            };
             if let Err(e) = done {
                 self.notes.push(Note::new(w::mods_not_saved(&e.to_string()), Tone::Bad));
             }
@@ -853,6 +867,40 @@ mod tests {
         out.extend_from_slice(&cd_at.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out
+    }
+
+    /// (the fork's own) A character's switch is `<key>.off` in the data folder's mods folder (where the game reads
+    /// it), not in the cosmetics folder; Home's all-mods switch turns Use mods off, and on again with every `.off`
+    /// gone (characters', the maps', skins').
+    #[test]
+    fn the_character_and_all_mods_switches_write_where_the_game_reads() {
+        let data = temp("all-mods");
+        let mut m = Mods::new(&data);
+        let mods = data.join("mods");
+        m.toggle("character:joker");
+        assert!(mods.join("joker.off").is_file());
+        assert!(!m.dir().join("joker.off").exists());
+        m.toggle("character:joker");
+        assert!(!mods.join("joker.off").exists());
+        std::fs::create_dir_all(m.dir()).unwrap();
+        for f in [mods.join("jason.off"), mods.join("maps.off"), mods.join("FoxyShaggy.off"), m.dir().join("old.off")] {
+            std::fs::write(f, "off\n").unwrap();
+        }
+        std::fs::write(mods.join("keep.txt"), "x").unwrap();
+        m.set_all(false);
+        assert!(!m.use_mods() && mods.join("jason.off").is_file());
+        assert!(mods_json_use(&data) == Some(false));
+        m.set_all(true);
+        assert!(m.use_mods() && mods_json_use(&data) == Some(true));
+        for f in ["jason.off", "maps.off", "FoxyShaggy.off"] {
+            assert!(!mods.join(f).exists(), "{f}");
+        }
+        assert!(!m.dir().join("old.off").exists() && mods.join("keep.txt").is_file());
+    }
+
+    fn mods_json_use(data: &Path) -> Option<bool> {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(data.join("mods.json")).ok()?).ok()?;
+        v["use_mods"].as_bool()
     }
 
     /// The folder's look adds a mod dropped in (on, last), and one in a folder of its own; the switches and the

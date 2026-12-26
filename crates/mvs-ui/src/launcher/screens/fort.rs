@@ -61,7 +61,7 @@ pub(super) fn page(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Vec<
     // (the fork's own) every mod on or off at once, under Finn's feet
     {
         let scale = height / 720.;
-        all_mods(c, m, [width + shift - (1200. - 730.) * scale, 650. * scale], out);
+        all_mods(c, m, [width + shift - (1200. - 730.) * scale, 640. * scale], out);
     }
     if p > 0. {
         let start = c.p.mark();
