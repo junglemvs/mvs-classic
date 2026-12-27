@@ -75,8 +75,10 @@ pub fn fetch(url: String, data: PathBuf) -> Option<Receiver<Result<Vec<ReleaseNo
     std::thread::Builder::new().name("patch notes".into()).spawn(run).ok().map(|_| rx)
 }
 
-/// The launcher's notes of `list` (the latest first) for a build of `version`.
+/// The launcher's notes of `list` (the latest first) for a build of `version`. (the fork's own) A release with no
+/// notes is left out, so a quiet update keeps the last notes on top.
 pub fn model(list: &[ReleaseNotes], version: &str) -> Vec<PatchNote> {
+    let list: Vec<&ReleaseNotes> = list.iter().filter(|n| !n.body.trim().is_empty()).collect();
     let releases: Vec<([u32; 3], Option<usize>)> =
         list.iter().map(|n| (parse_version(&n.version).unwrap_or_default(), ui::named_picture(&n.body))).collect();
     list.iter()
@@ -110,7 +112,7 @@ mod tests {
     fn the_releases_become_the_launchers_notes() {
         let list = [
             release("0.2.0", "MVS Classic 0.2.0", "2026-03-05T09:30:00Z", "## New\n\n- **A thing.** Its words.\n"),
-            release("0.1.9", "", "", ""),
+            release("0.1.9", "", "", "- a"),
             release("0.1.8", " Eight ", "soon", "Words.\n\n## Download\n\nThe zip.\n"),
         ];
         let m = model(&list, "0.1.9");
@@ -118,9 +120,18 @@ mod tests {
         assert_eq!(m[0].title, "MVS Classic 0.2.0");
         assert_eq!(m[0].date, w::note_day(2026, 3, 5));
         assert_eq!(m[0].blocks.len(), 2);
-        assert_eq!((m[1].title.as_str(), m[1].date.as_str(), m[1].blocks.len()), ("0.1.9", "", 0));
+        assert_eq!((m[1].title.as_str(), m[1].date.as_str(), m[1].blocks.len()), ("0.1.9", "", 1));
         assert_eq!((m[2].title.as_str(), m[2].date.as_str(), m[2].blocks.len()), ("Eight", "", 1));
         assert!(m.windows(2).all(|p| p[0].picture != p[1].picture));
+    }
+
+    /// (the fork's own) A release published with no notes shows no page: the one before stays on top.
+    #[test]
+    fn a_release_without_notes_is_left_out() {
+        let list = [release("0.5.1", "MVS Classic 0.5.1", "", " \n"), release("0.5.0", "MVS Classic 0.5.0", "", "- a")];
+        let m = model(&list, "0.5.1");
+        assert_eq!(m.iter().map(|n| n.version.as_str()).collect::<Vec<_>>(), ["0.5.0"]);
+        assert_eq!(m[0].age, NoteAge::Old);
     }
 
     #[test]
