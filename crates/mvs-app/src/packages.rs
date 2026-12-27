@@ -294,7 +294,26 @@ impl Plan {
             .collect()
     }
     pub fn roster(&self) -> Vec<mvs_ui::bundle::RosterEntry> {
-        self.1.rows.iter().map(|e| e.roster.tile(&e.id, &e.name)).collect()
+        self.1
+            .rows
+            .iter()
+            .map(|e| {
+                let mut tile = e.roster.tile(&e.id, &e.name);
+                // (the fork's own) the roster's "Creator - <name>" line: the package's own creator, else the maker of
+                // a package we ship that names none (Dispat's Jason), so the package's files stay the same as everyone's
+                tile.creator = if e.creator.is_empty() { known_creator(&e.id).to_owned() } else { e.creator.clone() };
+                tile
+            })
+            .collect()
+    }
+}
+
+/// (the fork's own) The maker of a fighter package this fork ships whose fighter.toml names no creator.
+fn known_creator(id: &str) -> &'static str {
+    match id {
+        "mod.community.jason" => "Dispat",
+        "mod.community.joker" => "Jungle",
+        _ => "",
     }
 }
 

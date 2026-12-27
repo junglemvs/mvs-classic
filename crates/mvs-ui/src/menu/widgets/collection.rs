@@ -635,7 +635,7 @@ impl CollectionCharacterCarousel {
             return;
         }
         let Some(cur) = self.character.clone() else { return };
-        let roster = cx.view.roster();
+        let roster = cx.view.local_roster();
         let Some(at) = roster.iter().position(|r| r.slug == cur.slug) else { return };
         let n = roster.len() as i32;
         let next = roster[(((at as i32 + direction) % n) + n) as usize % n as usize].clone();
@@ -741,7 +741,8 @@ impl Controller for CollectionCharacters {
         let g = find(cx, "CharacterGrid");
         // the grid's SelectedEvent @1372
         cx.visit::<GridItemList, _>(g, |g, _| g.selected_event.add(Handler { owner: me, id: CH_SELECTED }));
-        let roster: Vec<TileData> = cx.view.roster().iter().cloned().map(TileData::Roster).collect();
+        // (the fork's own) installed fighter packages (Jason) too, as the fighter select and the Lab list them
+        let roster: Vec<TileData> = cx.view.local_roster().iter().cloned().map(TileData::Roster).collect();
         cx.visit::<GridItemList, _>(g, |g, cx| g.populate(cx, roster));
         // OnItemAdded @1671: the tile's interactor scrolls ScrollBox_0
         let tiles = cx.visit::<GridItemList, _>(g, |g, _| g.items()).unwrap_or_default();
@@ -753,8 +754,8 @@ impl Controller for CollectionCharacters {
                 s.scroll_box = Some(sb);
             }
         }
-        let n = cx.view.roster().len();
-        let own = cx.view.roster().iter().filter(|r| owned(r)).count();
+        let n = cx.view.local_roster().len();
+        let own = cx.view.local_roster().iter().filter(|r| owned(r)).count();
         set_text(cx, "totalLabel", &n.to_string());
         set_text(cx, "ownedLabel", &own.to_string());
     }
@@ -1750,7 +1751,7 @@ impl Modal for PerksTrainer {
 
     /// PostShow @11180: ExtraData is the character (the port: its slug); SetCharacter and Enter.
     fn post_show(&mut self, cx: &mut Cx<'_>, _instructions: &str, extra_data: &str) {
-        let Some(c) = cx.view.roster().iter().find(|r| r.slug == extra_data).cloned() else { return };
+        let Some(c) = cx.view.local_roster().iter().find(|r| r.slug == extra_data).cloned() else { return };
         self.set_character(cx, c);
         self.enter(cx);
     }
