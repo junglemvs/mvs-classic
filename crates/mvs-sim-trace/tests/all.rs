@@ -95,6 +95,7 @@ mod shared_moves_montage;
 mod shield_blocks_in_frame;
 mod shield_blocks_others;
 mod ship_bodies_paths;
+mod sidestep_hit;
 mod slot_notify_paths;
 mod snowball_effect_paths;
 mod spare_paths;
