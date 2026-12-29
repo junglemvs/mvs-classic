@@ -271,7 +271,10 @@ pub fn install_dropped(store_dir: &Path) -> Vec<String> {
     offs.sort();
     want.push((OFF_STAMP.to_owned(), offs.join(",")));
     let same = want.iter().all(|w| stamps.contains(w)) && stamps.iter().all(|s| want.contains(s));
-    if !same {
+    // (the fork's own) the layer is built over the base store's packs: a base store built or rebuilt after the last
+    // install (a first start, a game update) leaves it stale, and the store then ignores it (`open_chars`), though no
+    // bundle or switch changed. Players saw only Jason until they flipped a switch.
+    if !same || !layer_current(store_dir) {
         match mvs_import::relaunch::install_char_mods(&bundles, store_dir, &off) {
             Ok(log) => {
                 notes.extend(log.lines().skip(1).map(str::to_owned));
@@ -294,6 +297,20 @@ pub fn install_dropped(store_dir: &Path) -> Vec<String> {
     }
     append_log(&dir, &notes);
     notes
+}
+
+/// The custom character layer of `store_dir` reads and was built over its base store as that store is now.
+fn layer_current(store_dir: &Path) -> bool {
+    let Some(base) = std::fs::read_to_string(store_dir.join("store.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<mvs_store::Manifest>(&t).ok())
+    else {
+        return false;
+    };
+    matches!(
+        mvs_store::chars_layer::read_chars(&mvs_store::chars_layer::chars_dir(store_dir)),
+        Ok(Some(m)) if m.current_for(&base)
+    )
 }
 
 #[cfg(test)]
