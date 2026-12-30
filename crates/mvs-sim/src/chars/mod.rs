@@ -2,6 +2,7 @@
 //! conditions and notifies, entered into the registry by its `register`.
 
 pub mod arya;
+pub mod banana_guard;
 pub mod batman;
 pub mod black_adam;
 pub mod bugs;
@@ -104,5 +105,6 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
     stripe::register(r)?;
     gizmo::register(r)?;
     jason::register(r)?;
+    banana_guard::register(r)?; // the port's own perk (Bananas Rage)
     Ok(())
 }

@@ -371,11 +371,13 @@ pub enum BuffClass {
     MarcelineEmpress,
     MarcelineBard,
     MarcelineWindTunnels,
+    /// The port's own: Banana Guard's Bananas Rage perk (`chars::banana_guard`). Last, so no other class's index moves.
+    BuffBananaGuardBananasRage,
 }
 
 impl BuffClass {
     /// Every class, in the order of the variants.
-    pub const ALL: [BuffClass; if cfg!(feature = "custom-fighters") { 316 } else { 306 }] = [
+    pub const ALL: [BuffClass; if cfg!(feature = "custom-fighters") { 317 } else { 307 }] = [
         BuffClass::BuffInvisibility,
         BuffClass::BuffInvisibilityFog,
         BuffClass::BuffInvulnerable,
@@ -702,6 +704,7 @@ impl BuffClass {
         BuffClass::MarcelineEmpress,
         BuffClass::MarcelineBard,
         BuffClass::MarcelineWindTunnels,
+        BuffClass::BuffBananaGuardBananasRage,
     ];
 
     /// The registry and trace reader share the same lookup. An ally grant
@@ -1069,6 +1072,7 @@ impl BuffClass {
             BuffClass::MarcelineEmpress => "Perk_C031_Empress_C",
             BuffClass::MarcelineBard => "Perk_C031_Bard_C",
             BuffClass::MarcelineWindTunnels => "Perk_C031_WindTunnels_C",
+            BuffClass::BuffBananaGuardBananasRage => "Buff_BananaGuard_BananasRage_C",
         })
     }
 }
